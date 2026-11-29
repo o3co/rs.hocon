@@ -9,6 +9,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **BREAKING (xx.hocon#168): U+0085 (NEL) is no longer treated as
+  whitespace, matching Lightbend; previously a trailing NEL on an unquoted
+  value was trimmed.** HOCON whitespace is exactly Lightbend's 29 code points,
+  and NEL is not one of them: it is an ordinary character of an unquoted run.
+  The lexer trimmed an unquoted run with `str::trim_end`, which also drops
+  NEL. Now `a = x<NEL>` is `"x<NEL>"` (was `"x"`), the key `a<NEL> = 1` is
+  `a<NEL>` (was `a`), `[<NEL>]` is `["<NEL>"]` (was `[""]`), `1<NEL>` is the
+  string `"1<NEL>"` (was the number 1), and `${a}<NEL>${a}` is `"1<NEL>1"`
+  (was `"11"`). Likewise `true<NEL>` and `null<NEL>` are strings (were a
+  boolean and null), `"x"<NEL>` is `"x<NEL>"` (the NEL starts an unquoted run
+  joined onto the quoted string), and `include<NEL>"f.conf"` is no longer an
+  include: `include<NEL>` is an ordinary key, so the line is a parse error.
+  The same change applies to a whole-number float string read as
+  an integer. `get_i64`, `HoconValue::as_i64` and the serde integer path
+  trimmed it with `str::trim`. They now trim only code points up to U+0020,
+  as Lightbend's `Double.parseDouble` does, so only non-ASCII whitespace is no
+  longer trimmed: `"1.0<NEL>"`, `"1.0<NBSP>"`, `"1.0<U+2028>"` and the same
+  with any other non-ASCII whitespace around the number are WrongType
+  (`expected i64`, was 1), as in Lightbend. `"1.0 "`, `"1.0\t"` and
+  `"1.0"` are still 1. Workaround: remove the stray NEL or non-ASCII space.
+- **`tokenize`'s substitution token text now lexes back to the same path
+  ([#215](https://github.com/o3co/rs.hocon/issues/215)).** The token's `value`
+  now quotes every segment that would not lex back unquoted: a segment that
+  contains HOCON whitespace or a character an unquoted path cannot hold, or
+  that starts with `-` with no digit after it. Before, it quoted only an empty
+  segment, or one with `.`, `"`, `\`, a space, a tab, or whitespace at either end as `str::trim`
+  defines it. So `${"a:b"}`, `${"-a"}`, `${"a<NBSP>b"}` and `${"<BOM>a"}`
+  came out unquoted, and `${"a<NEL>"}` came out quoted. A quoted segment
+  also escapes C0 controls (`\u00xx`); before, a tab or another control
+  character was written raw. Parsing is unaffected: the parser reads the path
+  segments, not this text.
 - **BREAKING (extra-spec E8, xx.hocon#140): an unquoted run that starts with
   `-.` is text again, not a number**, as in Lightbend 1.4.10
   (lightbend/config#861) — the same as a run that starts with `.`. Lightbend

@@ -160,7 +160,10 @@ pub(crate) fn whole_float_to_i64(raw: &str) -> Option<i64> {
     if !raw.contains(['.', 'e', 'E']) {
         return None;
     }
-    let s = raw.trim();
+    // Trim code points <= U+0020 only, as Lightbend's `Double.parseDouble`
+    // does. Not `str::trim`: non-ASCII whitespace (NBSP, U+2028, ...) and
+    // U+0085 (NEL) around the number make it WrongType, as in Lightbend.
+    let s = raw.trim_matches(|c| c <= '\u{20}');
     let (neg, body) = match s.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, s.strip_prefix('+').unwrap_or(s)),

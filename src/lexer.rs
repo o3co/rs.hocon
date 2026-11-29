@@ -90,6 +90,10 @@ pub struct Token {
 ///   Zp:     0x2029
 ///   BOM:    0xFEFF
 ///
+/// U+0085 (NEL) is NOT a member (Java excludes it; Rust's `char::is_whitespace`
+/// and `str::trim` include it), so the lexer and parser use this predicate,
+/// never the stdlib whitespace (xx.hocon#168).
+///
 /// NOTE: U+000A (LF) is included here because it is in the Java
 /// Character.isWhitespace set.  Callers that need to distinguish newline from
 /// inter-token whitespace must call is_hocon_newline first.
@@ -257,25 +261,17 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
             pos += 2;
             col += 2;
             let payload = parse_subst_body(&chars, &mut pos, &mut col, sl, sc)?;
-            // Reconstruct a canonical value string from segments.
-            // Segments that need quoting (contain dot, space, empty, etc.) are wrapped in "...".
+            // Reconstruct a canonical value string from segments. A segment
+            // that would not lex back unquoted is quoted.
             let value = payload
                 .segments
                 .iter()
                 .map(|s| {
                     let t = &s.text;
-                    if t.is_empty()
-                        || t.contains('.')
-                        || t.contains(' ')
-                        || t.contains('\t')
-                        || t.contains('"')
-                        || t.contains('\\')
-                        || t != t.trim()
-                    {
-                        let escaped = t.replace('\\', "\\\\").replace('"', "\\\"");
-                        format!("\"{}\"", escaped)
-                    } else {
+                    if lexes_unquoted_in_path(t) {
                         t.clone()
+                    } else {
+                        quote_path_segment(t)
                     }
                 })
                 .collect::<Vec<_>>()
@@ -393,10 +389,12 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
                 pos += 1;
                 col += 1;
             }
-            let trimmed = value.trim_end().to_string();
+            // No trim: the run stops at the first HOCON whitespace
+            // (is_unquoted_continue), so it ends in none. A stdlib trim would
+            // also drop U+0085 (NEL), which HOCON does not treat as whitespace.
             tokens.push(Token {
                 kind: TokenKind::Unquoted,
-                value: trimmed,
+                value,
                 line: sl,
                 col: sc,
                 is_quoted: false,
@@ -530,6 +528,38 @@ fn read_quoted_body(
     *pos += 1;
     *col += 1;
     Ok(value)
+}
+
+/// Whether `t`, written unquoted inside `${...}`, lexes back to the one path
+/// segment `t`: non-empty, only `is_unquoted_subst_char` characters (so no
+/// HOCON whitespace, `.`, `"`, `\\`, `?`, `#`, `:` …), and not starting with
+/// `-` unless a digit follows (S8.6, as `parse_subst_body` enforces).
+fn lexes_unquoted_in_path(t: &str) -> bool {
+    let mut chars = t.chars();
+    match chars.next() {
+        None => false,
+        Some('-') if !chars.next().is_some_and(|c| c.is_ascii_digit()) => false,
+        Some(_) => t.chars().all(is_unquoted_subst_char),
+    }
+}
+
+/// `t` as a quoted path segment that lexes back to `t`: `\\` and `"` are
+/// escaped, and so is every C0 control (`\u00xx`), which a quoted string may
+/// not hold raw (S1.2.4). U+001C-001F are HOCON whitespace, so a segment with
+/// one is quoted.
+fn quote_path_segment(t: &str) -> String {
+    let mut out = String::with_capacity(t.len() + 2);
+    out.push('"');
+    for c in t.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// Returns true if `ch` is a valid unquoted character inside a `${...}` body.
@@ -1427,5 +1457,26 @@ mod tests {
             .collect();
         assert_eq!(unquoted.len(), 1);
         assert_eq!(unquoted[0].value, "foo\x07bar");
+    }
+
+    /// `is_hocon_whitespace` is exactly Lightbend's 29 code points, checked
+    /// for every `char`. U+0085 (NEL) is not one of them.
+    #[test]
+    fn is_hocon_whitespace_is_exactly_lightbend_set() {
+        let mut set: Vec<u32> = (0x09..=0x0D).collect();
+        set.extend(0x1C..=0x1F);
+        set.extend([0x20, 0xA0, 0x1680]);
+        set.extend(0x2000..=0x200A);
+        set.extend([0x202F, 0x205F, 0x3000, 0x2028, 0x2029, 0xFEFF]);
+        assert_eq!(set.len(), 29);
+        for c in (0..=0x10FFFF).filter_map(char::from_u32) {
+            assert_eq!(
+                is_hocon_whitespace(c),
+                set.contains(&(c as u32)),
+                "U+{:04X}",
+                c as u32
+            );
+        }
+        assert!(!is_hocon_whitespace('\u{0085}'));
     }
 }
