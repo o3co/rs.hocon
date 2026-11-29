@@ -33,7 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whitespace at either end as `str::trim` defines it. So `${"a<NBSP>b"}` and
   `${"<BOM>a"}` came out unquoted in the token's `value`, and `${"a<NEL>"}`
   came out quoted. A quoted segment now also escapes C0 controls (`\u00xx`).
-  Before, a tab was written raw, so the text did not lex back. Parsing is
+  Before, a tab or another control character was written raw, so the text
+  did not lex back. Parsing is
   unaffected: the parser reads the path segments, not this text.
 - **BREAKING (extra-spec E8, xx.hocon#140): an unquoted run that starts with
   `-.` is text again, not a number**, as in Lightbend 1.4.10
