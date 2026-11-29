@@ -1,6 +1,7 @@
 //! Key-position S8.6 conformance (xx.hocon#42, E13) — kh01-kh08 fixtures.
 //!
-//! Fixture suite: tests/testdata/hocon/key-hyphen-position/kh01..kh08.conf
+//! Fixture suite: every tests/testdata/hocon/key-hyphen-position/*.conf
+//! (fetched by `make testdata`; kh01..kh08 today)
 //! Expected JSON: tests/testdata/expected/key-hyphen-position/kh*-expected.json
 //!
 //! HOCON.md L270-276 (S8.6) forbids unquoted strings from BEGINNING with `-`
@@ -9,18 +10,24 @@
 //! rs.hocon previously over-enforced S8.6 on every dot-split key segment,
 //! rejecting all 8 cases. See xx.hocon docs/extra-spec-conventions.md E13.
 //!
-//! All 8 fixtures are success fixtures (no .error sidecars). If a fixture is
-//! missing, the test panics with guidance to run `make testdata`.
+//! All fixtures are success fixtures (no .error sidecars). If the directory
+//! or a fixture's sidecar is missing, the test panics with guidance to run
+//! `make testdata`.
+
+#[path = "common/fixtures.rs"]
+mod fixtures;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+const GROUP: &str = "key-hyphen-position";
+
 fn fixture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/hocon/key-hyphen-position")
+    fixtures::hocon_dir(GROUP)
 }
 
 fn expected_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/expected/key-hyphen-position")
+    fixtures::expected_dir(GROUP)
 }
 
 fn normalize(v: &serde_json::Value) -> serde_json::Value {
@@ -145,35 +152,11 @@ fn run_kh_fixture(stem: &str) {
     );
 }
 
+/// Runs every `key-hyphen-position/*.conf` fetched from xx.hocon, so a
+/// fixture xx.hocon adds is run without a change here. Fails when the
+/// directory is missing or empty (a broken fetch).
 #[test]
-fn kh01_space_concat_hyphen_tail() {
-    run_kh_fixture("kh01-space-concat-hyphen-tail")
-}
-#[test]
-fn kh02_dotted_then_space_hyphen_tail() {
-    run_kh_fixture("kh02-dotted-then-space-hyphen-tail")
-}
-#[test]
-fn kh03_quoted_then_space_hyphen_tail() {
-    run_kh_fixture("kh03-quoted-then-space-hyphen-tail")
-}
-#[test]
-fn kh04_space_concat_dot_hyphen_start() {
-    run_kh_fixture("kh04-space-concat-dot-hyphen-start")
-}
-#[test]
-fn kh05_first_token_hyphen_start() {
-    run_kh_fixture("kh05-first-token-hyphen-start")
-}
-#[test]
-fn kh06_trailing_hyphen_only() {
-    run_kh_fixture("kh06-trailing-hyphen-only")
-}
-#[test]
-fn kh07_dot_hyphen_start_segment() {
-    run_kh_fixture("kh07-dot-hyphen-start-segment")
-}
-#[test]
-fn kh08_space_concat_hyphen_digit_tail() {
-    run_kh_fixture("kh08-space-concat-hyphen-digit-tail")
+fn key_hyphen_position_fixtures() {
+    let stems = fixtures::stems(GROUP, "conf");
+    fixtures::run_all(GROUP, &stems, run_kh_fixture);
 }

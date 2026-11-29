@@ -1,31 +1,60 @@
 //! S21.4 — byte-single-letter conformance tests against xx.hocon fixtures.
 //!
-//! Fixtures: tests/testdata/hocon/byte-single-letter/bsl01-bsl09.conf
+//! Runs every fixture in `tests/testdata/hocon/byte-single-letter/` (fetched by
+//! `make testdata`), so a fixture xx.hocon adds is run without a change here.
 //! Each fixture has a raw HOCON value (e.g. `b = "1K"`) plus a `-expected.json`
-//! sidecar with the parsed string value.
+//! sidecar with the parsed string value; the generic check compares it.
 //!
-//! This test file additionally asserts `get_bytes()` output, which is the per-impl
-//! accessor-time assertion (byte count is not captured in the sidecar — the sidecar
-//! stores the raw parse output as a string value).
-//!
-//! RED: bsl01-bsl09 assertions fail until `parse_bytes` is updated to use
-//! powers-of-two for single-letter units.
+//! [`OVERRIDES`] additionally asserts `get_bytes()` output, which is the
+//! per-impl accessor-time assertion (byte count is not captured in the sidecar —
+//! the sidecar stores the raw parse output as a string value).
 
-use std::path::PathBuf;
+#[path = "common/fixtures.rs"]
+mod fixtures;
 
-fn fixture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/hocon/byte-single-letter")
+const GROUP: &str = "byte-single-letter";
+
+// ── Fixture runner ────────────────────────────────────────────────────────────
+
+/// The generic sidecar check, then the fixture's override if it has one.
+fn run_fixture(stem: &str) {
+    if let Some(cfg) = fixtures::sidecar_check(GROUP, stem) {
+        if let Some((_, check)) = OVERRIDES.iter().find(|(id, _)| *id == fixtures::id(stem)) {
+            check(&cfg);
+        }
+    }
 }
 
-fn load(stem: &str) -> hocon::Config {
-    let path = fixture_dir().join(format!("{}.conf", stem));
-    hocon::parse_file(&path).unwrap_or_else(|e| panic!("failed to load {}: {}", stem, e))
+/// Runs every `byte-single-letter/*.conf`. Fails when the directory is missing or empty
+/// (a broken fetch).
+#[test]
+fn byte_single_letter_fixtures() {
+    let stems = fixtures::stems(GROUP, "conf");
+    fixtures::check_keys_on_disk(GROUP, &stems, OVERRIDES.iter().map(|(id, _)| *id));
+    fixtures::run_all(GROUP, &stems, run_fixture);
 }
+
+// ── Per-fixture overrides ─────────────────────────────────────────────────────
+
+/// A fixture ID and the check run on its parsed config.
+type Override = (&'static str, fn(&hocon::Config));
+
+/// Fixture ID → the assertions beyond its sidecar check, run after it. An ID
+/// not on disk is not yet published.
+const OVERRIDES: &[Override] = &[
+    ("bsl01", bsl01_bare_k_uppercase_is_1024),
+    ("bsl02", bsl02_bare_k_lowercase_is_1024),
+    ("bsl03", bsl03_bare_m_is_1048576),
+    ("bsl04", bsl04_bare_g_is_1073741824),
+    ("bsl05", bsl05_bare_t_is_1099511627776),
+    ("bsl06", bsl06_bare_p_is_1125899906842624),
+    ("bsl07", bsl07_bare_e_is_1152921504606846976),
+    ("bsl08", bsl08_multiplier_1024k_is_1048576),
+    ("bsl09", bsl09_fractional_k_is_512),
+];
 
 /// bsl01: `b = "1K"` → get_bytes = 1024.
-#[test]
-fn bsl01_bare_k_uppercase_is_1024() {
-    let cfg = load("bsl01-1K");
+fn bsl01_bare_k_uppercase_is_1024(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_bytes("b").unwrap(),
         1024,
@@ -34,9 +63,7 @@ fn bsl01_bare_k_uppercase_is_1024() {
 }
 
 /// bsl02: `b = "1k"` → get_bytes = 1024.
-#[test]
-fn bsl02_bare_k_lowercase_is_1024() {
-    let cfg = load("bsl02-1k");
+fn bsl02_bare_k_lowercase_is_1024(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_bytes("b").unwrap(),
         1024,
@@ -45,9 +72,7 @@ fn bsl02_bare_k_lowercase_is_1024() {
 }
 
 /// bsl03: `b = "1M"` → get_bytes = 1048576.
-#[test]
-fn bsl03_bare_m_is_1048576() {
-    let cfg = load("bsl03-1M");
+fn bsl03_bare_m_is_1048576(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_bytes("b").unwrap(),
         1_048_576,
@@ -56,9 +81,7 @@ fn bsl03_bare_m_is_1048576() {
 }
 
 /// bsl04: `b = "1G"` → get_bytes = 1073741824.
-#[test]
-fn bsl04_bare_g_is_1073741824() {
-    let cfg = load("bsl04-1G");
+fn bsl04_bare_g_is_1073741824(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_bytes("b").unwrap(),
         1_073_741_824,
@@ -67,9 +90,7 @@ fn bsl04_bare_g_is_1073741824() {
 }
 
 /// bsl05: `b = "1T"` → get_bytes = 1099511627776.
-#[test]
-fn bsl05_bare_t_is_1099511627776() {
-    let cfg = load("bsl05-1T");
+fn bsl05_bare_t_is_1099511627776(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_bytes("b").unwrap(),
         1_099_511_627_776,
@@ -78,9 +99,7 @@ fn bsl05_bare_t_is_1099511627776() {
 }
 
 /// bsl06: `b = "1P"` → get_bytes = 1125899906842624.
-#[test]
-fn bsl06_bare_p_is_1125899906842624() {
-    let cfg = load("bsl06-1P");
+fn bsl06_bare_p_is_1125899906842624(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_bytes("b").unwrap(),
         1_125_899_906_842_624,
@@ -89,9 +108,7 @@ fn bsl06_bare_p_is_1125899906842624() {
 }
 
 /// bsl07: `b = "1E"` → get_bytes = 1152921504606846976.
-#[test]
-fn bsl07_bare_e_is_1152921504606846976() {
-    let cfg = load("bsl07-1E");
+fn bsl07_bare_e_is_1152921504606846976(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_bytes("b").unwrap(),
         1_152_921_504_606_846_976,
@@ -100,9 +117,7 @@ fn bsl07_bare_e_is_1152921504606846976() {
 }
 
 /// bsl08: `b = "1024K"` → get_bytes = 1048576 (BREAKING: K=1024 not 1000).
-#[test]
-fn bsl08_multiplier_1024k_is_1048576() {
-    let cfg = load("bsl08-1024K");
+fn bsl08_multiplier_1024k_is_1048576(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_bytes("b").unwrap(),
         1_048_576,
@@ -111,9 +126,7 @@ fn bsl08_multiplier_1024k_is_1048576() {
 }
 
 /// bsl09: `b = "0.5K"` → get_bytes = 512 (fractional × binary K).
-#[test]
-fn bsl09_fractional_k_is_512() {
-    let cfg = load("bsl09-05K");
+fn bsl09_fractional_k_is_512(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_bytes("b").unwrap(),
         512,

@@ -12,6 +12,9 @@
 //! through the public hocon API and compared against Lightbend ground truth.
 
 mod common;
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
 use common::yaml_scenario::{Expect, GetterAssert, Scenario, Step};
 
 use hocon::{Config, HoconValue, ParseOptions, ResolveOptions, ScalarType};
@@ -523,13 +526,11 @@ fn run_corpus(yaml_dir: &Path, expected_dir: &Path, gaps: &[GapEntry]) -> Tally 
 #[test]
 fn deferred_resolution_fixtures() {
     let yaml_dir = Path::new(DR_YAML_DIR);
-    if !yaml_dir.exists() {
-        eprintln!(
-            "SKIP: {} does not exist; run 'make testdata' to fetch fixture corpus",
-            DR_YAML_DIR
-        );
-        return;
-    }
+    // A missing or empty directory is a broken fetch: fail, do not pass with
+    // nothing run. The expected directory too, or every scenario would fall
+    // back to its in-YAML `json:` hint without a word.
+    fixtures::stems_in(yaml_dir, "yaml");
+    fixtures::stems_in(Path::new(DR_EXPECTED_DIR), "json");
 
     let tally = run_corpus(yaml_dir, Path::new(DR_EXPECTED_DIR), SCENARIO_KNOWN_GAPS);
 

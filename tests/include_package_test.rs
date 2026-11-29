@@ -12,6 +12,9 @@
 
 #![cfg(feature = "include-package")]
 
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
 use hocon::Parser;
 
 // ── Package content (inlined as string literals) ──────────────────────────────
@@ -430,4 +433,178 @@ fn spaced_package_qualifier_lookup_miss() {
         Err(e) => panic!("unexpected error type: {}", e),
         Ok(_) => panic!("expected error for unregistered package"),
     }
+}
+
+// ── Every fetched fixture (xx.hocon include-package/) ─────────────────────────
+//
+// The tests above inline the fixtures' text. This one reads every
+// `ipk*.conf` that `make testdata` fetched, so a fixture xx.hocon adds or
+// changes is run. The group has no Lightbend sidecars (Lightbend has no
+// `package(...)`): the registrations and the outcome come from the group
+// README, written here as a table keyed by fixture ID.
+
+const IPK_GROUP: &str = "include-package";
+
+/// What one fixture must do (group README, "Fixture index").
+enum IpkOutcome {
+    /// Parses to this JSON.
+    Success(&'static str),
+    /// Fails to parse.
+    Error,
+    /// Fails to parse with an include-cycle error.
+    Cycle,
+    /// The second registration panics (rs.hocon has an explicit registry).
+    Collision,
+}
+
+/// (identifier, file, `_packages/` path holding the content).
+type Registration = (&'static str, &'static str, &'static str);
+
+/// Per-fixture registrations and outcome (group README, "Per-fixture
+/// registry setup"). A fixture on disk with no row fails: it would run
+/// unchecked. A row whose fixture is not on disk is not yet published.
+const IPK_TABLE: &[(&str, &[Registration], IpkOutcome)] = &[
+    (
+        "ipk01",
+        &[(
+            "github.com/example/lib",
+            "reference.conf",
+            "github.com_example_lib/reference.conf",
+        )],
+        IpkOutcome::Success(r#"{"host":"example.com","port":8080,"app":{"name":"lib"}}"#),
+    ),
+    ("ipk02", &[], IpkOutcome::Error),
+    (
+        "ipk03",
+        &[
+            (
+                "github.com/example/lib",
+                "reference.conf",
+                "_ipk03-pkg-A.conf",
+            ),
+            (
+                "github.com/example/lib",
+                "reference.conf",
+                "_ipk03-pkg-B.conf",
+            ),
+        ],
+        IpkOutcome::Collision,
+    ),
+    ("ipk04", &[], IpkOutcome::Error),
+    ("ipk05", &[], IpkOutcome::Error),
+    (
+        "ipk06",
+        &[(
+            "Foo/Bar",
+            "x.conf",
+            "github.com_example_lib_byte/Foo_Bar_x.conf",
+        )],
+        IpkOutcome::Error,
+    ),
+    (
+        "ipk07",
+        &[(
+            "github.com/example/lib",
+            "Reference.conf",
+            "github.com_example_lib_byte/github.com_example_lib_Reference.conf",
+        )],
+        IpkOutcome::Error,
+    ),
+    (
+        "ipk08",
+        &[(
+            "github.com/example/lib",
+            "empty.conf",
+            "github.com_example_lib_empty/empty.conf",
+        )],
+        IpkOutcome::Success(r#"{"app":"host"}"#),
+    ),
+    ("ipk09", &[], IpkOutcome::Error),
+    ("ipk10", &[], IpkOutcome::Error),
+    ("ipk11", &[], IpkOutcome::Error),
+    ("ipk12", &[], IpkOutcome::Error),
+    (
+        "ipk13",
+        &[("foo", "self.conf", "_cycle/ipk13-self.conf")],
+        IpkOutcome::Cycle,
+    ),
+    (
+        "ipk14",
+        &[
+            ("foo", "a.conf", "_cycle/ipk14-a.conf"),
+            ("foo", "b.conf", "_cycle/ipk14-b.conf"),
+        ],
+        IpkOutcome::Cycle,
+    ),
+];
+
+fn read_ipk(rel: &str) -> String {
+    let path = fixtures::hocon_dir(IPK_GROUP).join(rel);
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{}: {e} — run `make testdata`", path.display()))
+}
+
+fn run_ipk_fixture(stem: &str) {
+    let id = fixtures::id(stem);
+    let (_, registrations, outcome) = IPK_TABLE
+        .iter()
+        .find(|(row, _, _)| *row == id)
+        .unwrap_or_else(|| {
+            panic!("{stem}: no IPK_TABLE row — add its registrations and outcome from the group README")
+        });
+    let register = |parser: Parser| {
+        registrations.iter().fold(parser, |p, (ident, file, rel)| {
+            p.register_package(*ident, *file, read_ipk(&format!("_packages/{rel}")))
+        })
+    };
+    if let IpkOutcome::Collision = outcome {
+        let r = std::panic::catch_unwind(|| register(Parser::new()));
+        let msg = match r {
+            Ok(_) => panic!("{stem}: the conflicting registration must panic"),
+            Err(p) => p
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default(),
+        };
+        assert!(
+            msg.contains("conflicting content"),
+            "{stem}: unexpected panic: {msg}"
+        );
+        return;
+    }
+    let result = register(Parser::new()).parse(&read_ipk(&format!("{stem}.conf")));
+    match outcome {
+        IpkOutcome::Success(want) => {
+            let cfg = result.unwrap_or_else(|e| panic!("{stem}: unexpected error: {e}"));
+            let got: serde_json::Value =
+                serde_json::from_str(&hocon::_render_json_for_test(&cfg)).unwrap();
+            let want: serde_json::Value = serde_json::from_str(want).unwrap();
+            assert_eq!(got, want, "{stem}: output mismatch");
+        }
+        IpkOutcome::Error => {
+            assert!(result.is_err(), "{stem}: must fail to parse");
+        }
+        IpkOutcome::Cycle => {
+            let msg = result
+                .err()
+                .unwrap_or_else(|| panic!("{stem}: include cycle must be an error"))
+                .to_string()
+                .to_lowercase();
+            assert!(
+                msg.contains("cycle") || msg.contains("circular") || msg.contains("recursive"),
+                "{stem}: error should mention the cycle (got: {msg})"
+            );
+        }
+        IpkOutcome::Collision => unreachable!(),
+    }
+}
+
+/// Every `ipk*.conf` fetched from xx.hocon (`_packages/` is package
+/// content, not fixtures, and `fixtures::stems` does not descend into it).
+#[test]
+fn include_package_fixtures() {
+    let stems = fixtures::stems(IPK_GROUP, "conf");
+    fixtures::check_keys_on_disk(IPK_GROUP, &stems, IPK_TABLE.iter().map(|(id, _, _)| *id));
+    fixtures::run_all(IPK_GROUP, &stems, run_ipk_fixture);
 }

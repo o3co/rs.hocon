@@ -10,17 +10,22 @@
 //!
 //! Closes: rs.hocon#76 (S13a.13 self-ref look-back fix)
 
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
+
+const GROUP: &str = "self-ref-lookback";
 
 // ── Paths ─────────────────────────────────────────────────────────────────────
 
 fn fixture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/hocon/self-ref-lookback")
+    fixtures::hocon_dir(GROUP)
 }
 
 fn expected_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/expected/self-ref-lookback")
+    fixtures::expected_dir(GROUP)
 }
 
 fn fixture_path(stem: &str) -> PathBuf {
@@ -176,72 +181,15 @@ fn run_fixture(stem: &str) {
     }
 }
 
-// ── sr01–sr11 ─────────────────────────────────────────────────────────────────
+// ── Every fixture in the group ───────────────────────────────────────────────
 
-/// sr01: `a = ${?a}foo` no prior → `"foo"` (core fix)
+/// Runs every `self-ref-lookback/*.conf` fetched from xx.hocon (sr01–sr16 were
+/// named here before; sr17+ arrive without a change here). Fails when the
+/// directory is missing or empty (a broken fetch).
 #[test]
-fn sr01_optional_no_prior() {
-    run_fixture("sr01-optional-no-prior");
-}
-
-/// sr02: `a = bar${?a}` no prior → `"bar"` (leading literal)
-#[test]
-fn sr02_optional_no_prior_leading() {
-    run_fixture("sr02-optional-no-prior-leading");
-}
-
-/// sr03: `a = bar${?a}foo` no prior → `"barfoo"` (literal on both sides)
-#[test]
-fn sr03_optional_no_prior_both_sides() {
-    run_fixture("sr03-optional-no-prior-both-sides");
-}
-
-/// sr04: `a = "x"; a = ${?a}foo` → `"xfoo"` (regression: prior value used)
-#[test]
-fn sr04_optional_with_prior() {
-    run_fixture("sr04-optional-with-prior");
-}
-
-/// sr05: `a = ${a}foo` no prior → resolve error (required ref boundary)
-#[test]
-fn sr05_required_no_prior() {
-    run_fixture("sr05-required-no-prior");
-}
-
-/// sr06: `a = "x"; a = ${a}foo` → `"xfoo"` (regression: required + prior)
-#[test]
-fn sr06_required_with_prior() {
-    run_fixture("sr06-required-with-prior");
-}
-
-/// sr07: `a = ${?a} [2]` no prior → `[2]` (array variant)
-#[test]
-fn sr07_array_optional_no_prior() {
-    run_fixture("sr07-array-optional-no-prior");
-}
-
-/// sr08: `a = [1]; a = ${?a} [2]` → `[1, 2]` (regression: array with prior)
-#[test]
-fn sr08_array_optional_with_prior() {
-    run_fixture("sr08-array-optional-with-prior");
-}
-
-/// sr09: `foo.a = ${?foo.a}bar` no prior → `foo.a = "bar"` (nested path)
-#[test]
-fn sr09_nested_no_prior() {
-    run_fixture("sr09-nested-no-prior");
-}
-
-/// sr10: `foo.a = "x"; foo.a = ${?foo.a}bar` → `foo.a = "xbar"` (nested regression)
-#[test]
-fn sr10_nested_with_prior() {
-    run_fixture("sr10-nested-with-prior");
-}
-
-/// sr11: mutual forward-ref — not a self-ref; standard forward-ref resolution (regression guard)
-#[test]
-fn sr11_mutual_ref_forward() {
-    run_fixture("sr11-mutual-ref-forward");
+fn self_ref_lookback_fixtures() {
+    let stems = fixtures::stems(GROUP, "conf");
+    fixtures::run_all(GROUP, &stems, run_fixture);
 }
 
 /// (cluster 3f, NOT the cluster 3h sr12): object-literal form
@@ -262,6 +210,9 @@ fn s13a_13_nested_self_ref_object_literal_form() {
 
 // ── sr12–sr16 (xx.hocon#27 cluster 3h follow-ups) ────────────────────────────
 //
+// The fixtures run in `self_ref_lookback_fixtures` above; this note records
+// what each pinned.
+//
 // 4 cross-impl resolver bugs surfaced by Round-2 multi-agent-review of the
 // S13a.13 cluster 3f PRs. See xx.hocon E14 for the convention. Pre-fix rs.hocon
 // status:
@@ -276,42 +227,11 @@ fn s13a_13_nested_self_ref_object_literal_form() {
 //        traverses self-ref field's concat, caches preview value, then
 //        self-ref field reads stale cache
 
-/// sr12: `foo.a = ${?foo.a}bar; foo.b = ${foo.a}` → `{foo:{a:"bar",b:"bar"}}`
-/// Pre-fix: stack overflow (cycle handler bug in resolve_subst_inner).
-#[test]
-fn sr12_nested_external_ref_no_prior() {
-    run_fixture("sr12-nested-external-ref-no-prior");
-}
-
-/// sr13: `foo.a = "x"; foo.a = ${?foo.a}bar; foo.b = ${foo.a}` → both `"xbar"`.
-/// Pre-fix: `foo.a="xbarbar", foo.b="xbar"` — prior-overwrite-with-folded.
-#[test]
-fn sr13_nested_external_ref_with_prior() {
-    run_fixture("sr13-nested-external-ref-with-prior");
-}
-
-/// sr14: `a = "x"; a = ${?a}foo; b = ${a}` → both `"xfoo"`.
-/// Pre-fix: `a="xfoo", b="x"` — cache pollution from is_self_ref branch.
-#[test]
-fn sr14_cache_prior_external() {
-    run_fixture("sr14-cache-prior-external");
-}
-
-/// sr15: `a = ${?a}1; a = ${?a}2` → `"12"`.
-/// Pre-fix: `"2"` — fold_or_skip_prior drops first concat (universal cross-impl bug).
-#[test]
-fn sr15_double_self_ref() {
-    run_fixture("sr15-double-self-ref");
-}
-
-/// sr16: `b = ${a}; a = ${?a}foo` → `a="foo", b="foo"` (order-independent).
-/// Pre-fix: `a="foofoo", b="foo"` — cache pollution from external preview.
-#[test]
-fn sr16_external_before_self_ref() {
-    run_fixture("sr16-external-before-self-ref");
-}
-
 // ── sr17–sr19: mixed-concat semantics (review #124 item a) ──────────────────
+//
+// rs-local inline tests. Their sr17–sr21 names predate, and are unrelated to,
+// xx.hocon's sr17-path-prefix-sandwich / sr18-path-prefix-two-layer fixtures
+// (run by `self_ref_lookback_fixtures`).
 //
 // These tests pin the contract of `fold_optional_self_ref_absent` for concats
 // that mix optional self-refs with other substitutions or literals.

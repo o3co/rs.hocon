@@ -179,7 +179,7 @@ same item descriptions verbatim.
   - Concat-continuation after value-tokens (e.g. `b = ${a}-bar` → `"foo-bar"`) now accepted — the strict `-` reject at the main tokenize loop's unquoted-start branch has been removed (src/lexer.rs).
   - `+` rejection retained in both value-start and concat-continuation positions (HOCON `+=` operator reservation) — `+` is excluded from `is_unquoted_start`, so it cannot open a value or extend a prior token in concat position. The lexer hits the catch-all "unexpected character" branch.
   - Path-element strict checks preserved (out of E8 scope): `parse_subst_body`'s segment-start `-` check (src/lexer.rs) and the per-segment check in `parse_key` (src/parser.rs) — these police path-element composition, not value-position unquoted strings. Tests `${-foo}` and `a.-foo = 1` still throw `ParseError`.
-  - us15 `a = 1e+x`: E8 step 4 — number-lex (starting at a digit, `-digit` or `-.digit`) greedily consumes `[0-9.eE+-]`; outside quotes `+` is accepted only as the exponent sign of such a run that parses as a number, in values and in keys (S8.1), otherwise it is a reserved-character error (`parse_scalar_value` / `parse_key`, src/parser.rs), matching Lightbend 1.4.6. Pinned by `s8_6_us15_plus_in_failed_number_lex_is_rejected` and `plus_and_number_lex_match_lightbend` (the measured value / key / number-boundary table).
+  - us15 `a = 1e+x`: E8 step 4 — number-lex (starting at a digit, `-digit` or `-.digit`) greedily consumes `[0-9.eE+-]`; outside quotes `+` is accepted only as the exponent sign of such a run that parses as a number, in values and in keys (S8.1), otherwise it is a reserved-character error (`parse_scalar_value` / `parse_key`, src/parser.rs), matching Lightbend 1.4.6. Pinned by `s8_6_every_fixture_matches_its_sidecar` (us15 override) and `plus_and_number_lex_match_lightbend` (the measured value / key / number-boundary table).
 - **S8.7** No escape sequences in unquoted strings — §Unquoted strings (L253)
   tests: src/lexer.rs:1381 (s8_7_backslash_is_rejected_in_unquoted_context)
   status: ✅
@@ -448,16 +448,16 @@ same item descriptions verbatim.
 ### S13c. List values from environment variables
 
 - **S13c.1** `${X[]}` looks up `X_0`, `X_1`, ... env vars — §List values from env (L900)
-  tests: `tests/env_var_list_test.rs::s13c_ev01_basic`, `s13c_ev02_stops_at_gap`
+  tests: `tests/env_var_list_test.rs::env_var_list_fixtures` (ev01, ev02)
   status: ✅ — implemented in Phase 6 #3g (2026-05-18); lexer `'[' =>` arm in `parse_subst_body` + `resolve_env_list` helper
 - **S13c.2** Stops at first missing index — §List values from env (L905)
-  tests: `tests/env_var_list_test.rs::s13c_ev02_stops_at_gap`
+  tests: `tests/env_var_list_test.rs::env_var_list_fixtures` (ev02)
   status: ✅
 - **S13c.3** `${X[]}` no elements → required error — §List values from env (L910)
-  tests: `tests/env_var_list_test.rs::s13c_ev03_required_no_elements_errors`
+  tests: `tests/env_var_list_test.rs::env_var_list_fixtures` (ev03)
   status: ✅
 - **S13c.4** `${?X[]}` no elements → undefined / removed — §List values from env (L912)
-  tests: `tests/env_var_list_test.rs::s13c_ev04_optional_no_elements`
+  tests: `tests/env_var_list_test.rs::env_var_list_fixtures` (ev04)
   status: ✅
 - **S13c.5** `[]` suffix supported only for env vars (not config / sys props) — §List values from env (L902)
   tests: `tests/env_var_list_test.rs::s13c_s5_required_no_scalar_fallback`, `s13c_s5_optional_no_scalar_fallback`
@@ -769,7 +769,7 @@ xx.hocon#102; see the compliance matrix).
   tests: src/properties.rs:381 (values_are_always_strings)
   status: ✅
 - **S23.4** Object wins over string on conflicting key — §Java properties (L1485)
-  tests: tests/conformance_properties_conflict.rs (pc01_forward_object_wins, pc02_reverse_same_result, pc03_deep_forward_object_wins, pc04_deep_reverse_object_wins)
+  tests: tests/conformance_properties_conflict.rs (properties_conflict_fixtures: pc01–pc04)
   status: ✅ (was ✅ mis-classified; prior ✅ cited converts_to_hocon_value which exercised 'a.b=1\nc=hello' — no conflict; set_nested had two bugs causing silent data-loss on conflict; corrected with object-wins rule + sorted-key processing — Phase 6 #3h)
 - **S23.5** Multi-line values (backslash continuation) — §Note on Java properties similarity (L1587)
   tests: src/properties.rs (joins_continuations, even_backslash_run_is_not_a_continuation, continuation_into_hash_is_value_text, whitespace_is_a_separator, value_keeps_trailing_whitespace); tests/conformance_properties_syntax.rs (ps01, ps03, ps04)
@@ -821,10 +821,10 @@ Cross-implementation behaviors not enumerated by the Lightbend HOCON spec, track
 rs.hocon status per-item:
 
 - **E6** `${X[]}` config-defined wins — `[]` suffix is a no-op when X is a config key
-  tests: `tests/env_var_list_test.rs::s13c_ev05_config_defined_wins`
+  tests: `tests/env_var_list_test.rs::env_var_list_fixtures` (ev05)
   status: ✅ — config lookup returns early before `list_suffix` branch; env vars `X_0`, `X_1`, … are not consulted (Phase 6 #3g, 2026-05-18)
 - **E7** ASCII SPACE (0x20) or TAB (0x09) between path expression and `[]` is allowed (`${X []}` / `${?X []}`); wider whitespace (NBSP, CR, Zs, Zl, BOM, …) is REJECTED to match the narrow extra-spec convention
-  tests: `tests/env_var_list_test.rs::s13c_ev09_whitespace_before_suffix`, `tests/lexer_test.rs::lex_subst_list_suffix_e7_space`, `lex_subst_list_suffix_e7_tab`; negatives via `tests/env_var_list_test.rs::s13c_lex_nbsp_before_suffix_errors`, `_cr_before_suffix_errors`, `_zs_em_space_before_suffix_errors`
+  tests: `tests/env_var_list_test.rs::env_var_list_fixtures` (ev09), `tests/lexer_test.rs::lex_subst_list_suffix_e7_space`, `lex_subst_list_suffix_e7_tab`; negatives via `tests/env_var_list_test.rs::s13c_lex_nbsp_before_suffix_errors`, `_cr_before_suffix_errors`, `_zs_em_space_before_suffix_errors`
   status: ✅ — `parse_subst_body` `'['` arm validates `pending_ws` against `{' ', '\t'}` and rejects other HOCON whitespace (Phase 6 #3g, 2026-05-18; tightened in Copilot review fix on rs.hocon#88)
 - **E19** A numeric literal whose magnitude overflows f64 (`1e999`) is a parse error; underflow (`1e-400`) reads as `0`
   tests: tests/e19_float_overflow_test.rs

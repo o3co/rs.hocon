@@ -1,6 +1,6 @@
 //! S23.5 / S23.6 — full `java.util.Properties` syntax, against xx.hocon fixtures.
 //!
-//! Fixtures: tests/testdata/hocon/properties-syntax/ps01-ps05.properties
+//! Fixtures: tests/testdata/hocon/properties-syntax/*.properties (ps01-ps05 today)
 //! Expected: tests/testdata/expected/properties-syntax/*-expected.json,
 //! generated from Lightbend, which reads an included .properties file with
 //! java.util.Properties.
@@ -13,15 +13,20 @@
 //! Loaded through a temporary `include` wrapper so the real resolver path is
 //! what gets checked, matching conformance_properties_conflict.rs.
 
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+const GROUP: &str = "properties-syntax";
+
 fn fixture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/hocon/properties-syntax")
+    fixtures::hocon_dir(GROUP)
 }
 
 fn expected_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/expected/properties-syntax")
+    fixtures::expected_dir(GROUP)
 }
 
 fn hocon_to_json(v: &hocon::HoconValue) -> serde_json::Value {
@@ -93,32 +98,11 @@ fn run_ps_fixture(stem: &str) {
     );
 }
 
-/// ps01: backslash continuations, and the runs that are not continuations.
+/// Runs every `properties-syntax/*.properties` fetched from xx.hocon (ps01–ps05 today: continuations, escapes, separators, value whitespace, astral characters), so a
+/// fixture xx.hocon adds is run without a change here. Fails when the
+/// directory is missing or empty (a broken fetch).
 #[test]
-fn ps01_continuation() {
-    run_ps_fixture("ps01-continuation");
-}
-
-/// ps02: the escape set, an unknown escape, and a literal backslash.
-#[test]
-fn ps02_escapes() {
-    run_ps_fixture("ps02-escapes");
-}
-
-/// ps03: `=`, `:` and whitespace separators; escaped separators stay in the key.
-#[test]
-fn ps03_separators() {
-    run_ps_fixture("ps03-separators");
-}
-
-/// ps04: a value keeps its trailing whitespace.
-#[test]
-fn ps04_value_whitespace() {
-    run_ps_fixture("ps04-value-whitespace");
-}
-
-/// ps05: a surrogate pair and a directly written astral character.
-#[test]
-fn ps05_astral() {
-    run_ps_fixture("ps05-astral");
+fn properties_syntax_fixtures() {
+    let stems = fixtures::stems(GROUP, "properties");
+    fixtures::run_all(GROUP, &stems, run_ps_fixture);
 }

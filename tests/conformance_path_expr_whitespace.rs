@@ -13,15 +13,20 @@
 //! 6 success fixtures + 1 error fixture (pw06: trailing-dot still BadPath —
 //! loosening does NOT cascade into empty path segments).
 
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+const GROUP: &str = "path-expr-whitespace";
+
 fn fixture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/hocon/path-expr-whitespace")
+    fixtures::hocon_dir(GROUP)
 }
 
 fn expected_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/expected/path-expr-whitespace")
+    fixtures::expected_dir(GROUP)
 }
 
 fn normalize(v: &serde_json::Value) -> serde_json::Value {
@@ -163,32 +168,21 @@ fn run_pw_error(stem: &str) {
     );
 }
 
-#[test]
-fn pw01_space_after_dot() {
-    run_pw_success("pw01-space-after-dot")
-}
-#[test]
-fn pw02_space_both_sides_of_dot() {
-    run_pw_success("pw02-space-both-sides-of-dot")
-}
-#[test]
-fn pw03_space_before_dot() {
-    run_pw_success("pw03-space-before-dot")
-}
-#[test]
-fn pw04_space_concat_both_segments() {
-    run_pw_success("pw04-space-concat-both-segments")
-}
-#[test]
-fn pw05_multi_whitespace_both_sides() {
-    run_pw_success("pw05-multi-whitespace-both-sides")
-}
-#[test]
-fn pw07_tab_after_dot() {
-    run_pw_success("pw07-tab-after-dot")
+/// A fixture with an `.error` sidecar must be rejected; any other must match
+/// its `-expected.json` (and fails when that sidecar is missing).
+fn run_pw_fixture(stem: &str) {
+    if expected_dir().join(format!("{}.error", stem)).exists() {
+        run_pw_error(stem)
+    } else {
+        run_pw_success(stem)
+    }
 }
 
+/// Runs every `path-expr-whitespace/*.conf` fetched from xx.hocon, so a
+/// fixture xx.hocon adds is run without a change here. Fails when the
+/// directory is missing or empty (a broken fetch).
 #[test]
-fn pw06_trailing_dot_before_separator_errors() {
-    run_pw_error("pw06-trailing-dot-before-separator")
+fn path_expr_whitespace_fixtures() {
+    let stems = fixtures::stems(GROUP, "conf");
+    fixtures::run_all(GROUP, &stems, run_pw_fixture);
 }

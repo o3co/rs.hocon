@@ -9,21 +9,26 @@
 //!
 //! Env injection uses `parse_file_with_env` (hermetic — no `std::env::set_var`).
 
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
 use hocon::HoconValue;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
+const GROUP: &str = "env-var-list";
+
 // ── Paths ─────────────────────────────────────────────────────────────────────
 
 fn fixture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/hocon/env-var-list")
+    fixtures::hocon_dir(GROUP)
 }
 
 fn expected_dir() -> PathBuf {
     // Synced by `make testdata` from xx.hocon main into a crate-local path so CI
     // (which only checks out rs.hocon, no sibling xx.hocon worktree) can find it.
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/expected/env-var-list")
+    fixtures::expected_dir(GROUP)
 }
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -148,8 +153,25 @@ fn config_to_json(config: &hocon::Config) -> serde_json::Value {
 
 // ── Fixture helpers ───────────────────────────────────────────────────────────
 
+/// Fixtures with no `.env` sidecar by design: ev12c routes through native
+/// Lightbend (xx.hocon docs/fixture-conventions.md, "Hybrid mode").
+const NO_ENV_SIDECAR: &[&str] = &["ev12c"];
+
+/// Parses a fixture with its `.env` sidecar as the whole environment. Only a
+/// [`NO_ENV_SIDECAR`] fixture may lack one (it gets an empty environment);
+/// for any other, a missing sidecar is a broken fetch and fails.
 fn parse_fixture_with_env(name: &str) -> Result<hocon::Config, hocon::HoconError> {
-    let env = parse_env_sidecar(&env_path(name));
+    let ep = env_path(name);
+    let env = if NO_ENV_SIDECAR.contains(&fixtures::id(name)) {
+        HashMap::new()
+    } else {
+        assert!(
+            ep.exists(),
+            "env-var-list/{name}: missing .env sidecar {} — run `make testdata`",
+            ep.display()
+        );
+        parse_env_sidecar(&ep)
+    };
     hocon::parse_file_with_env(fixture_path(name), &env)
 }
 
@@ -177,75 +199,68 @@ fn assert_fixture_matches(name: &str) {
     );
 }
 
-// ── ev01: basic env-var list expansion ───────────────────────────────────────
+// ── Every fixture in the group ───────────────────────────────────────────────
 
-/// ev01: `x = ${S13C_EV01_MY_LIST[]}` with _0=a, _1=b → `{"x": ["a","b"]}`.
-#[test]
-fn s13c_ev01_basic() {
-    assert_fixture_matches("ev01-basic");
+/// The generic check: a fixture with an `.error` sidecar must fail to
+/// parse/resolve, one with a `-expected.json` sidecar must match it. A
+/// fixture with neither fails — except an include-only helper (a stem ending
+/// in `-inner`, e.g. `ev11-inner`), which only another fixture includes.
+fn run_fixture(stem: &str) {
+    let has_error = expected_dir().join(format!("{}.error", stem)).exists();
+    let has_json = expected_path(stem).exists();
+    match (has_error, has_json) {
+        (false, false) if stem.ends_with("-inner") => {}
+        (true, false) => {
+            let result = parse_fixture_with_env(stem);
+            assert!(
+                result.is_err(),
+                "s13c {}: expected an error (.error sidecar), got Ok",
+                stem
+            );
+        }
+        (false, true) => assert_fixture_matches(stem),
+        _ => panic!(
+            "s13c {}: expected exactly one sidecar (.error xor -expected.json) — run `make testdata`",
+            stem
+        ),
+    }
 }
 
-// ── Remaining success fixtures (ev02, ev04–ev11) ─────────────────────────────
-
-/// ev02: stops at gap (_0 present, _1 absent, _2 present → only ["a"]).
-#[test]
-fn s13c_ev02_stops_at_gap() {
-    assert_fixture_matches("ev02-stops-at-gap");
+/// Impl-specific assertions beyond the sidecar check, keyed by fixture ID.
+/// An include-only helper shares its fixture's ID and is not one.
+fn run_override(stem: &str) {
+    if stem.ends_with("-inner") {
+        return;
+    }
+    match fixtures::id(stem) {
+        // ev03: required `${S13C_EV03_MY_LIST[]}` with no _0 → ResolveError
+        // (not any error).
+        "ev03" => {
+            let result = parse_fixture_with_env(stem);
+            assert!(
+                matches!(result, Err(hocon::HoconError::Resolve(_))),
+                "ev03: required list with no _0 must raise ResolveError, got: {:?}",
+                result
+            );
+        }
+        "ev12c" => ev12c_e6_cross_source_include_config_wins(stem),
+        _ => {}
+    }
 }
 
-/// ev04: optional with no _0 → key absent (`{}`).
-#[test]
-fn s13c_ev04_optional_no_elements() {
-    assert_fixture_matches("ev04-optional-no-elements");
-}
+const OVERRIDES: &[&str] = &["ev03", "ev12c"];
 
-/// ev05: config-defined wins (E6). `${X[]}` returns config value, not env list.
+/// Runs every `env-var-list/*.conf` fetched from xx.hocon, so a fixture
+/// xx.hocon adds is run without a change here. Fails when the directory is
+/// missing or empty (a broken fetch).
 #[test]
-fn s13c_ev05_config_defined_wins() {
-    assert_fixture_matches("ev05-config-defined-wins");
-}
-
-/// ev06: concat prepend — `["x","y"] ${?S13C_EV06_MY_LIST[]}` → `["x","y","a"]`.
-#[test]
-fn s13c_ev06_concat_prepend() {
-    assert_fixture_matches("ev06-concat-prepend");
-}
-
-/// ev07: concat append — `${?S13C_EV07_MY_LIST[]} ["x","y"]` → `["a","x","y"]`.
-#[test]
-fn s13c_ev07_concat_append() {
-    assert_fixture_matches("ev07-concat-append");
-}
-
-/// ev09: E7 — whitespace before `[]` in fixture: `${S13C_EV09_MY_LIST []}`.
-#[test]
-fn s13c_ev09_whitespace_before_suffix() {
-    assert_fixture_matches("ev09-whitespace-before-suffix");
-}
-
-/// ev10: empty-string element is preserved (stop on absent key, not empty value).
-#[test]
-fn s13c_ev10_empty_string_element() {
-    assert_fixture_matches("ev10-empty-string-element");
-}
-
-/// ev11: include context — relativized fallback strips include prefix.
-#[test]
-fn s13c_ev11_include_context() {
-    assert_fixture_matches("ev11-include-context");
-}
-
-// ── Unit 7: error fixture ─────────────────────────────────────────────────────
-
-/// ev03: required `${S13C_EV03_MY_LIST[]}` with no _0 → ResolveError.
-#[test]
-fn s13c_ev03_required_no_elements_errors() {
-    let result = parse_fixture_with_env("ev03-required-no-elements");
-    assert!(
-        matches!(result, Err(hocon::HoconError::Resolve(_))),
-        "ev03: required list with no _0 must raise ResolveError, got: {:?}",
-        result
-    );
+fn env_var_list_fixtures() {
+    let stems = fixtures::stems(GROUP, "conf");
+    fixtures::check_keys_on_disk(GROUP, &stems, OVERRIDES.iter().copied());
+    fixtures::run_all(GROUP, &stems, |stem| {
+        run_fixture(stem);
+        run_override(stem);
+    });
 }
 
 // ── Unit 8: S13c.5 — scalar env fallback suppressed when list_suffix=true ────
@@ -280,17 +295,6 @@ fn s13c_s5_optional_no_scalar_fallback() {
         "S13c.5: optional list with no _0 must drop key (got {:?})",
         cfg.get("x")
     );
-}
-
-// ── Unit 9: ev08 — self-ref concat with list suffix ──────────────────────────
-
-/// ev08: `x = ["x"]; x = ${?x} ${?LIST[]}` → `["x","a"]`.
-///
-/// The prior value `x = ["x"]` is found by the self-ref look-back, so the array
-/// concat resolves correctly. Ships as a regular ✅ success test.
-#[test]
-fn s13c_ev08_self_ref_concat() {
-    assert_fixture_matches("ev08-self-append");
 }
 
 // ── Multi-agent-review regressions ───────────────────────────────────────────
@@ -516,18 +520,17 @@ fn s13c_lex_quoted_segment_with_suffix_ok() {
 /// scalar env fallback. The S14c.2 hit at root wins before the listSuffix
 /// branch runs. Pinned here as a cross-impl regression after xx.hocon#22
 /// (cluster C1) shipped the fixture.
-#[test]
-fn s13c_ev12c_e6_cross_source_include_config_wins() {
+fn ev12c_e6_cross_source_include_config_wins(stem: &str) {
     // Seed an env-list candidate that would beat config IF the resolver
     // erroneously consulted listSuffix before S14c.2. Per E6 / Lightbend 1.4.6
     // semantics, root config `S13C_EV12C_X = ["root-val"]` must win.
     let mut env = HashMap::new();
     env.insert("S13C_EV12C_X_0".to_string(), "env-val".to_string());
 
-    let cfg = hocon::parse_file_with_env(fixture_path("ev12c-include-config-defined-wins"), &env)
+    let cfg = hocon::parse_file_with_env(fixture_path(stem), &env)
         .expect("ev12c: cross-source resolution should succeed");
     let got = config_to_json(&cfg);
-    let expected = load_expected_json("ev12c-include-config-defined-wins");
+    let expected = load_expected_json(stem);
     assert_eq!(
         got,
         expected,

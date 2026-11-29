@@ -17,18 +17,23 @@
 //! unquoted run (wp01-wp10). wp11-wp16 pin members of the set (NBSP, U+3000,
 //! U+2028, U+001C, a mid-document BOM, CR).
 //!
-//! Every fixture on disk is checked. The group is skipped while the fetched
-//! corpus does not have it yet (xx.hocon main before #169).
+//! Every fixture on disk is checked. A missing or empty group directory
+//! fails the run (a broken fetch).
+
+#[path = "common/fixtures.rs"]
+mod fixtures;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+const GROUP: &str = "whitespace-predicate";
+
 fn fixture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/hocon/whitespace-predicate")
+    fixtures::hocon_dir(GROUP)
 }
 
 fn expected_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/expected/whitespace-predicate")
+    fixtures::expected_dir(GROUP)
 }
 
 /// The resolved tree as JSON. Not `_render_json_for_test`: it does not escape
@@ -95,21 +100,12 @@ fn check(conf: &Path) -> Result<(), String> {
 
 #[test]
 fn whitespace_predicate_fixtures() {
+    // Fails when the directory is missing or empty: a broken fetch.
     let dir = fixture_dir();
-    if !dir.exists() {
-        eprintln!(
-            "SKIP: {} not in the fetched corpus (xx.hocon#169 not merged yet)",
-            dir.display()
-        );
-        return;
-    }
-    let mut confs: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .expect("read_dir")
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "conf"))
+    let confs: Vec<PathBuf> = fixtures::stems(GROUP, "conf")
+        .iter()
+        .map(|s| dir.join(format!("{s}.conf")))
         .collect();
-    confs.sort();
-    assert!(!confs.is_empty(), "{} has no .conf fixtures", dir.display());
     let failures: Vec<String> = confs.iter().filter_map(|c| check(c).err()).collect();
     eprintln!(
         "whitespace-predicate: {} fixtures, {} failed",

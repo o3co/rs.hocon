@@ -17,6 +17,9 @@
 //! Fixtures: `testdata/hocon/optional-cycle-repeat/oc01–oc06`
 //! (o3co/xx.hocon#136; the fixture test skips until xx main carries them).
 
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
 use std::path::PathBuf;
 
 fn json(cfg: &hocon::Config) -> serde_json::Value {
@@ -243,21 +246,11 @@ fn issue199_optional_cycle_repeat_fixtures() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata");
     let dir = root.join("hocon/optional-cycle-repeat");
     let expected = root.join("expected/optional-cycle-repeat");
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        eprintln!(
-            "skip: {} missing (lands with o3co/xx.hocon#136)",
-            dir.display()
-        );
-        return;
-    };
-    let mut stems: Vec<String> = entries
-        .filter_map(|e| {
-            let p = e.ok()?.path();
-            (p.extension()? == "conf").then(|| p.file_stem()?.to_str().map(str::to_string))?
-        })
+    // Fails when the directory is missing or empty: a broken fetch.
+    let stems: Vec<String> = fixtures::stems_in(&dir, "conf")
+        .into_iter()
         .filter(|s| !s.ends_with("-inner"))
         .collect();
-    stems.sort();
     assert!(stems.len() >= 6, "expected oc01–oc06 in {}", dir.display());
     for stem in stems {
         let result = hocon::parse_file(dir.join(format!("{stem}.conf")));

@@ -20,17 +20,24 @@
 //!
 //! Convention: all up01–up06 are success fixtures (no `.error` sidecar).
 //!
-//! If a fixture file is missing, this test panics with guidance to run
+//! Every `*.conf` in the directory is run, so a fixture xx.hocon adds is run
+//! without a change here; one without its `-expected.json` sidecar fails. If
+//! the directory is missing or empty, the test panics with guidance to run
 //! `make testdata`.
+
+#[path = "common/fixtures.rs"]
+mod fixtures;
 
 use std::path::PathBuf;
 
+const GROUP: &str = "unquoted-parens";
+
 fn fixture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/hocon/unquoted-parens")
+    fixtures::hocon_dir(GROUP)
 }
 
 fn expected_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/expected/unquoted-parens")
+    fixtures::expected_dir(GROUP)
 }
 
 fn fixture_path(stem: &str) -> PathBuf {
@@ -180,39 +187,11 @@ fn run_up_fixture(stem: &str) {
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
-/// up01: `a = hello (world)` → parens mid-token are allowed in unquoted values.
+/// Runs every `unquoted-parens/*.conf` fetched from xx.hocon (up01–up06 today:
+/// parens mid-token, leading, in real-world prose, nested, unbalanced open,
+/// unbalanced close — all accepted in unquoted values).
 #[test]
-fn up01_paren_mid_token() {
-    run_up_fixture("up01-paren-mid-token");
-}
-
-/// up02: `a = (internal)` → paren-leading unquoted value is allowed.
-#[test]
-fn up02_paren_leading() {
-    run_up_fixture("up02-paren-leading");
-}
-
-/// up03: `description = Build API spec for Dependency Security service (internal)`
-///       → parens in real-world prose (the motivating case from xx.hocon#34).
-#[test]
-fn up03_paren_real_world() {
-    run_up_fixture("up03-paren-real-world");
-}
-
-/// up04: `a = ((nested))` → multiple/nested parens are allowed.
-#[test]
-fn up04_paren_nested() {
-    run_up_fixture("up04-paren-nested");
-}
-
-/// up05: `a = (foo` → unbalanced open paren is allowed (no matching requirement).
-#[test]
-fn up05_paren_unbalanced_open() {
-    run_up_fixture("up05-paren-unbalanced-open");
-}
-
-/// up06: `a = foo)` → unbalanced close paren is allowed.
-#[test]
-fn up06_paren_unbalanced_close() {
-    run_up_fixture("up06-paren-unbalanced-close");
+fn unquoted_parens_fixtures() {
+    let stems = fixtures::stems(GROUP, "conf");
+    fixtures::run_all(GROUP, &stems, run_up_fixture);
 }
