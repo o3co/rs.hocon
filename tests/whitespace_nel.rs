@@ -8,7 +8,8 @@
 
 //! U+0085 (NEL) is not HOCON whitespace (xx.hocon#168), as in Lightbend: it
 //! is an ordinary character of an unquoted run, so it is kept, not trimmed.
-//! A whole-number float lexeme with surrounding whitespace is not an i64.
+//! A whole-number float string read as an i64 is trimmed of code points
+//! <= U+0020 only, as Lightbend's `Double.parseDouble` trims.
 
 use hocon::parse as parse_string;
 
@@ -55,7 +56,7 @@ fn nel_between_substitutions_is_kept() {
 #[test]
 fn whole_float_trims_only_up_to_u0020() {
     // HOCON escapes: a raw tab may not appear inside quotes.
-    for text in ["1.0 ", " 1.0", "1.0\\t", "\\t1.0 "] {
+    for text in ["1.0 ", " 1.0", "1.0\\t", "\\t1.0 ", "1.0\\n", "\\u001f1.0"] {
         let cfg = parse_string(&format!("a = \"{text}\"")).unwrap();
         assert_eq!(cfg.get_i64("a").unwrap(), 1, "{text:?}");
         assert_eq!(cfg.get("a").unwrap().as_i64(), Some(1), "{text:?}");

@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as Lightbend's `Double.parseDouble` does, so only non-ASCII whitespace is no
   longer trimmed: `"1.0<NEL>"`, `"1.0<NBSP>"`, `"1.0<U+2028>"` and the same
   with any other non-ASCII whitespace around the number are WrongType
-  (`expected i64`, was 1), as in Lightbend. `"1.0 "`, `"1.0<TAB>"` and
+  (`expected i64`, was 1), as in Lightbend. `"1.0 "`, `"1.0\t"` and
   `"1.0"` are still 1. Workaround: remove the stray NEL or non-ASCII space.
 - **`tokenize` now quotes a substitution path segment that contains HOCON
   whitespace.** Before, it quoted a segment only for a space or a tab, or for
