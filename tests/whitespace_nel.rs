@@ -105,3 +105,40 @@ fn tokenize_quotes_a_subst_segment_with_hocon_whitespace() {
     }
     assert_eq!(subst("${a\u{1C}b}"), "\"a\\u001cb\"");
 }
+
+/// A segment that would not lex back unquoted is quoted, whatever it holds;
+/// one that would stays unquoted. Each text lexes back to the same segments.
+#[test]
+fn tokenize_subst_text_lexes_back_to_the_same_path() {
+    let token = |src: &str| {
+        hocon::tokenize(src)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.kind == hocon::TokenKind::Substitution)
+            .unwrap()
+    };
+    let segments = |t: &hocon::Token| {
+        t.subst
+            .as_ref()
+            .unwrap()
+            .segments
+            .iter()
+            .map(|s| s.text.clone())
+            .collect::<Vec<_>>()
+    };
+    for (src, want) in [
+        (format!("${{\"?{NEL}\"}}"), format!("\"?{NEL}\"")),
+        (format!("${{\"a#{NEL}\"}}"), format!("\"a#{NEL}\"")),
+        ("${\"a:b\"}".to_owned(), "\"a:b\"".to_owned()),
+        ("${\"-a\"}".to_owned(), "\"-a\"".to_owned()),
+        ("${\"\"}".to_owned(), "\"\"".to_owned()),
+        ("${-1.x}".to_owned(), "-1.x".to_owned()),
+        ("${a-b.c_d}".to_owned(), "a-b.c_d".to_owned()),
+        (format!("${{a{NEL}}}"), format!("a{NEL}")),
+    ] {
+        let first = token(&src);
+        assert_eq!(first.value, want, "{src:?}");
+        let again = token(&format!("${{{}}}", first.value));
+        assert_eq!(segments(&again), segments(&first), "{src:?}");
+    }
+}

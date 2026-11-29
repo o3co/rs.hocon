@@ -261,22 +261,17 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
             pos += 2;
             col += 2;
             let payload = parse_subst_body(&chars, &mut pos, &mut col, sl, sc)?;
-            // Reconstruct a canonical value string from segments.
-            // Segments that need quoting (contain dot, space, empty, etc.) are wrapped in "...".
+            // Reconstruct a canonical value string from segments. A segment
+            // that would not lex back unquoted is quoted.
             let value = payload
                 .segments
                 .iter()
                 .map(|s| {
                     let t = &s.text;
-                    if t.is_empty()
-                        || t.contains('.')
-                        || t.contains(is_hocon_whitespace)
-                        || t.contains('"')
-                        || t.contains('\\')
-                    {
-                        quote_path_segment(t)
-                    } else {
+                    if lexes_unquoted_in_path(t) {
                         t.clone()
+                    } else {
+                        quote_path_segment(t)
                     }
                 })
                 .collect::<Vec<_>>()
@@ -533,6 +528,19 @@ fn read_quoted_body(
     *pos += 1;
     *col += 1;
     Ok(value)
+}
+
+/// Whether `t`, written unquoted inside `${...}`, lexes back to the one path
+/// segment `t`: non-empty, only `is_unquoted_subst_char` characters (so no
+/// HOCON whitespace, `.`, `"`, `\\`, `?`, `#`, `:` …), and not starting with
+/// `-` unless a digit follows (S8.6, as `parse_subst_body` enforces).
+fn lexes_unquoted_in_path(t: &str) -> bool {
+    let mut chars = t.chars();
+    match chars.next() {
+        None => false,
+        Some('-') if !chars.next().is_some_and(|c| c.is_ascii_digit()) => false,
+        Some(_) => t.chars().all(is_unquoted_subst_char),
+    }
 }
 
 /// `t` as a quoted path segment that lexes back to `t`: `\\` and `"` are
