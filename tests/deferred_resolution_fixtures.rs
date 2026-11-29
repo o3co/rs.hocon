@@ -101,6 +101,12 @@ enum GapKind {
     /// The `expectError: NotResolved` getter at `path` does not raise
     /// NotResolved.
     GetterNotNotResolved { path: &'static str },
+    /// The value or TypeError getter at `path` fails with a message
+    /// containing `got`.
+    Getter {
+        path: &'static str,
+        got: &'static str,
+    },
 }
 
 impl GapKind {
@@ -127,50 +133,61 @@ impl GapKind {
                 GapKind::GetterNotNotResolved { path },
                 Failure::GetterNotNotResolved { path: p, .. },
             ) => p == path,
+            (GapKind::Getter { path, got }, Failure::Getter { path: p, msg }) => {
+                p == path && msg.contains(got)
+            }
             _ => false,
         }
     }
 }
 
-const fn no_error(id: &'static str) -> (&'static str, GapKind, &'static str) {
+const fn no_error(id: &'static str) -> (&'static str, &'static [GapKind], &'static str) {
     (
         id,
-        GapKind::NoError {
+        &[GapKind::NoError {
             want: "NotResolved",
-        },
+        }],
         XX_WINDOW_KNOWN_GAP,
     )
 }
 
-const fn still_resolved(id: &'static str) -> (&'static str, GapKind, &'static str) {
-    (id, GapKind::StillResolved, XX_WINDOW_KNOWN_GAP)
-}
-
-const fn concat_not_kept(id: &'static str) -> (&'static str, GapKind, &'static str) {
+const fn concat_not_kept(id: &'static str) -> (&'static str, &'static [GapKind], &'static str) {
     (
         id,
-        GapKind::WrongCategory {
+        &[GapKind::WrongCategory {
             want: "NotResolved",
             got: SAME_KIND_CONCAT,
-        },
+        }],
         XX_WINDOW_KNOWN_GAP,
     )
 }
 
-/// Scenarios rs.hocon does not pass yet: (scenario id, the failure it shows,
-/// reason). Each is a strict expected failure: only a failure of its kind is
-/// not counted; any other failure (another kind, another step, another path,
-/// a malformed scenario) is, and so is a scenario that passes, so the entry is
-/// removed when the gap closes. Matched on the exact scenario id; an entry
-/// whose scenario is not on disk has no effect.
-const SCENARIO_KNOWN_GAPS: &[(&str, GapKind, &str)] = &[
-    ("dr31", GapKind::JsonMismatch, XX139_KNOWN_GAP),
-    ("dr32", GapKind::JsonMismatch, XX139_KNOWN_GAP),
+/// Scenarios rs.hocon does not pass yet: (scenario id, the failures it
+/// shows, reason). Each is a strict expected failure: the scenario is a known
+/// gap only when it fails exactly these ways, every failure observed matching
+/// a listed kind and every listed kind observed. Any other failure (another
+/// kind, step or path, a malformed scenario) is counted, and so is a scenario
+/// that passes or no longer shows a listed failure, so the entry is updated or
+/// removed as the gap closes. Matched on the exact scenario id; an entry whose
+/// scenario is not on disk has no effect.
+const SCENARIO_KNOWN_GAPS: &[(&str, &[GapKind], &str)] = &[
+    ("dr31", &[GapKind::JsonMismatch], XX139_KNOWN_GAP),
+    ("dr32", &[GapKind::JsonMismatch], XX139_KNOWN_GAP),
     no_error("dr36"),
     no_error("dr37"),
     no_error("dr38"),
     no_error("dr39"),
-    still_resolved("dr40"),
+    (
+        "dr40",
+        &[
+            GapKind::StillResolved,
+            GapKind::Getter {
+                path: "p",
+                got: "key not found",
+            },
+        ],
+        XX_WINDOW_KNOWN_GAP,
+    ),
     no_error("dr41"),
     no_error("dr42"),
     no_error("dr43"),
@@ -183,21 +200,28 @@ const SCENARIO_KNOWN_GAPS: &[(&str, GapKind, &str)] = &[
     no_error("dr52"),
     (
         "dr53",
-        GapKind::GetterNotNotResolved { path: "c.y.x" },
+        &[GapKind::GetterNotNotResolved { path: "c.y.x" }],
         XX_WINDOW_KNOWN_GAP,
     ),
-    still_resolved("dr54"),
+    (
+        "dr54",
+        &[
+            GapKind::StillResolved,
+            GapKind::GetterNotNotResolved { path: "a" },
+        ],
+        XX_WINDOW_KNOWN_GAP,
+    ),
     concat_not_kept("dr55"),
-    still_resolved("dr56"),
-    still_resolved("dr57"),
+    ("dr56", &[GapKind::StillResolved], XX_WINDOW_KNOWN_GAP),
+    ("dr57", &[GapKind::StillResolved], XX_WINDOW_KNOWN_GAP),
     concat_not_kept("dr58"),
     concat_not_kept("dr60"),
     (
         "dr61",
-        GapKind::StepError {
+        &[GapKind::StepError {
             step: 1,
             got: SAME_KIND_CONCAT,
-        },
+        }],
         XX_WINDOW_KNOWN_GAP,
     ),
 ];
@@ -232,7 +256,31 @@ enum Failure {
         path: String,
         got: String,
     },
+    /// A value or TypeError getter assertion at `path` failed.
+    Getter {
+        path: String,
+        msg: String,
+    },
     Other(String),
+    /// More than one of the above (a success scenario reports each).
+    Several(Vec<Failure>),
+}
+
+impl Failure {
+    fn parts(&self) -> Vec<&Failure> {
+        match self {
+            Failure::Several(all) => all.iter().collect(),
+            one => vec![one],
+        }
+    }
+}
+
+/// Whether `failure` is exactly the known gap `kinds`: each observed failure
+/// matches a listed kind, and each listed kind matches an observed failure.
+fn gap_matches(kinds: &[GapKind], failure: &Failure) -> bool {
+    let parts = failure.parts();
+    parts.iter().all(|f| kinds.iter().any(|k| k.matches(f)))
+        && kinds.iter().all(|k| parts.iter().any(|f| k.matches(f)))
 }
 
 impl From<String> for Failure {
@@ -244,7 +292,9 @@ impl From<String> for Failure {
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Failure::JsonMismatch(msg) | Failure::Other(msg) => f.write_str(msg),
+            Failure::JsonMismatch(msg) | Failure::Other(msg) | Failure::Getter { msg, .. } => {
+                f.write_str(msg)
+            }
             Failure::NoError { category } => write!(
                 f,
                 "expected error (category={:?}) but all steps succeeded",
@@ -264,6 +314,15 @@ impl std::fmt::Display for Failure {
                 "getter {:?}: expected NotResolved error, got {}",
                 path, got
             ),
+            Failure::Several(all) => {
+                for (i, one) in all.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str("; ")?;
+                    }
+                    write!(f, "{}", one)?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -279,10 +338,10 @@ fn scenario_id(filename: &str) -> String {
     }
 }
 
-fn known_gap(id: &str) -> Option<(GapKind, &'static str)> {
+fn known_gap(id: &str) -> Option<(&'static [GapKind], &'static str)> {
     SCENARIO_KNOWN_GAPS
         .iter()
-        .find_map(|(gap_id, kind, reason)| (*gap_id == id).then_some((*kind, *reason)))
+        .find_map(|(gap_id, kinds, reason)| (*gap_id == id).then_some((*kinds, *reason)))
 }
 
 fn skip_reason(id: &str) -> Option<&'static str> {
@@ -334,8 +393,8 @@ fn deferred_resolution_fixtures() {
             (Ok(()), None) => {
                 passed += 1;
             }
-            (Err(failure), Some((kind, reason))) if kind.matches(&failure) => {
-                eprintln!("KNOWN GAP {} ({:?}): {}\n  {}", id, kind, reason, failure);
+            (Err(failure), Some((kinds, reason))) if gap_matches(kinds, &failure) => {
+                eprintln!("KNOWN GAP {} ({:?}): {}\n  {}", id, kinds, reason, failure);
                 known_gaps += 1;
             }
             (Ok(()), Some((_, reason))) => {
@@ -345,10 +404,10 @@ fn deferred_resolution_fixtures() {
                 );
                 failures += 1;
             }
-            (Err(failure), Some((kind, _))) => {
+            (Err(failure), Some((kinds, _))) => {
                 eprintln!(
                     "FAIL {}: {} (listed in SCENARIO_KNOWN_GAPS as {:?}, failed another way)",
-                    id, failure, kind
+                    id, failure, kinds
                 );
                 failures += 1;
             }
@@ -614,20 +673,24 @@ fn validate_success(
         .get(final_name)
         .ok_or_else(|| format!("final artefact {:?} not found", final_name))?;
 
+    // Every assertion is checked and each failure reported, so a known gap
+    // that names one of them cannot hide another.
+    let mut failures = Vec::new();
+
     // isResolved assertion.
     if let Some(expected_resolved) = expect.is_resolved {
         if cfg.is_resolved() != expected_resolved {
-            return Err(Failure::IsResolved {
+            failures.push(Failure::IsResolved {
                 got: cfg.is_resolved(),
                 want: expected_resolved,
             });
         }
     }
 
-    // JSON comparison vs Lightbend ground truth. A mismatch is returned after
-    // the getter assertions, so a known gap's getters are still checked.
-    let mut mismatch = None;
-    if cfg.is_resolved() {
+    // JSON comparison vs Lightbend ground truth. Skipped for a scenario that
+    // wants the config unresolved: its expected file is Lightbend's raw
+    // render, not JSON.
+    if cfg.is_resolved() && expect.is_resolved != Some(false) {
         let actual_json = hocon::_render_json_for_test(cfg);
         // Try expected file first, then fall back to in-YAML hint.
         let expected_path = find_expected_json(id)?;
@@ -635,7 +698,7 @@ fn validate_success(
             let expected_raw =
                 std::fs::read_to_string(&path).map_err(|e| format!("read expected JSON: {}", e))?;
             if !json_equal(&expected_raw, &actual_json)? {
-                mismatch = Some(Failure::JsonMismatch(format!(
+                failures.push(Failure::JsonMismatch(format!(
                     "JSON mismatch\n want: {}\n got:  {}",
                     expected_raw.trim(),
                     actual_json
@@ -644,7 +707,7 @@ fn validate_success(
         } else if let Some(ref hint) = expect.json {
             // Fall back to in-YAML hint.
             if !json_equal(hint, &actual_json)? {
-                mismatch = Some(Failure::JsonMismatch(format!(
+                failures.push(Failure::JsonMismatch(format!(
                     "in-YAML JSON mismatch\n want: {}\n got:  {}",
                     hint, actual_json
                 )));
@@ -654,10 +717,16 @@ fn validate_success(
 
     // Getter assertions.
     for g in &expect.getter {
-        run_getter_assert(id, cfg, g)?;
+        if let Err(failure) = run_getter_assert(id, cfg, g) {
+            failures.push(failure);
+        }
     }
 
-    mismatch.map_or(Ok(()), Err)
+    match failures.len() {
+        0 => Ok(()),
+        1 => Err(failures.pop().unwrap()),
+        _ => Err(Failure::Several(failures)),
+    }
 }
 
 fn validate_error(
@@ -763,11 +832,13 @@ fn run_getter_assert(
                 // assertions").
                 return match cfg.get_string(&g.path) {
                     Err(e) if is_type_error(cfg, &g.path, &e) => Ok(()),
-                    other => Err(format!(
-                        "[{}] getter {:?}: expected TypeError (WrongType), got {:?}",
-                        id, g.path, other
-                    )
-                    .into()),
+                    other => Err(Failure::Getter {
+                        path: g.path.clone(),
+                        msg: format!(
+                            "[{}] getter {:?}: expected TypeError (WrongType), got {:?}",
+                            id, g.path, other
+                        ),
+                    }),
                 };
             }
             other => {
@@ -780,6 +851,19 @@ fn run_getter_assert(
         }
     }
 
+    check_getter_value(id, cfg, g).map_err(|msg| Failure::Getter {
+        path: g.path.clone(),
+        msg,
+    })
+}
+
+/// The value assertions of a getter (`expectString`, `expectInt`,
+/// `expectBool`).
+fn check_getter_value(
+    id: &str,
+    cfg: &Config,
+    g: &common::yaml_scenario::GetterAssert,
+) -> Result<(), String> {
     if let Some(ref expected) = g.expect_string {
         let got = cfg
             .get_string(&g.path)
@@ -788,8 +872,7 @@ fn run_getter_assert(
             return Err(format!(
                 "[{}] getter {:?}: got {:?}, want {:?}",
                 id, g.path, got, expected
-            )
-            .into());
+            ));
         }
     }
     if let Some(expected_int) = g.expect_int {
@@ -800,8 +883,7 @@ fn run_getter_assert(
             return Err(format!(
                 "[{}] getter {:?}: got {}, want {}",
                 id, g.path, got, expected_int
-            )
-            .into());
+            ));
         }
     }
     if let Some(expected_bool) = g.expect_bool {
@@ -812,8 +894,7 @@ fn run_getter_assert(
             return Err(format!(
                 "[{}] getter {:?}: got {}, want {}",
                 id, g.path, got, expected_bool
-            )
-            .into());
+            ));
         }
     }
     Ok(())
@@ -920,6 +1001,41 @@ fn known_gap_kind_matches_only_its_failure() {
         got: String::new()
     }));
     assert!(!GapKind::JsonMismatch.matches(&Failure::Other("JSON mismatch".into())));
+}
+
+/// A known gap names every failure its scenario shows: an extra failure, or a
+/// listed one that no longer shows, fails it.
+#[test]
+fn known_gap_needs_exactly_its_failures() {
+    let resolved = || Failure::IsResolved {
+        got: true,
+        want: false,
+    };
+    let getter = || Failure::Getter {
+        path: "p".into(),
+        msg: "key not found".into(),
+    };
+    let kinds = [
+        GapKind::StillResolved,
+        GapKind::Getter {
+            path: "p",
+            got: "key not found",
+        },
+    ];
+    assert!(gap_matches(
+        &kinds,
+        &Failure::Several(vec![resolved(), getter()])
+    ));
+    assert!(!gap_matches(&kinds, &resolved()));
+    assert!(!gap_matches(
+        &kinds[..1],
+        &Failure::Several(vec![resolved(), getter()])
+    ));
+    assert!(!gap_matches(
+        &kinds,
+        &Failure::Several(vec![resolved(), getter(), Failure::Other("x".into())])
+    ));
+    assert!(gap_matches(&kinds[..1], &resolved()));
 }
 
 /// `expectError: TypeError` holds on an object or a list only: a string, a
