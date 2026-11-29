@@ -17,17 +17,20 @@
 //! path-element composition, not value-position unquoted strings, and remain
 //! out of E8 scope.
 
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 // ── Sidecar helpers (mirrors tests/concat_errors_test.rs pattern) ────────────
 
 fn fixture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/hocon/unquoted-starts")
+    fixtures::hocon_dir(GROUP)
 }
 
 fn expected_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/expected/unquoted-starts")
+    fixtures::expected_dir(GROUP)
 }
 
 fn fixture_path(stem: &str) -> PathBuf {
@@ -151,121 +154,57 @@ fn run_fixture(stem: &str) {
     assert_eq!(got, expected, "unquoted-starts {}: JSON mismatch", stem);
 }
 
-// ── Success fixtures (post-E8 amendment) ─────────────────────────────────────
-//
-// Parse, resolve, and compare to xx.hocon expected JSON. us02/us03/us13
-// joined this list as part of the E8 amendment (previously in ERROR_FIXTURES
-// / known-gap tripwire under the strict reading). us17-us30 are new
-// concat-continuation fixtures from probe groups A/B/D/E.
-
-const SUCCESS_FIXTURES: &[&str] = &[
-    "us01-digit-prefix-with-tail",
-    "us02-hyphen-no-digit",
-    "us03-hyphen-alone",
-    "us04-hyphen-with-digit",
-    "us05-number-then-comment",
-    "us06-embedded-digits",
-    "us07-embedded-hyphen",
-    "us08-numeric-key-positive",
-    "us09-dotted-number-key",
-    "us10-greedy-backtrack-exp",
-    "us11-greedy-backtrack-frac",
-    "us12-hex-prefix",
-    "us13-leading-zero",
-    "us14-multi-dot-version",
-    "us16-negative-with-tail",
-    "us17-concat-subst-dash-text",
-    "us18-concat-subst-dash-only",
-    "us19-concat-subst-double-dash",
-    "us20-concat-subst-dash-digit",
-    "us21-concat-subst-digit-text",
-    "us22-concat-subst-dot-text",
-    "us23-concat-subst-underscore",
-    "us24-concat-quoted-dash-text",
-    "us25-concat-quoted-dot-text",
-    "us26-concat-quoted-digit-text",
-    "us27-concat-subst-dash-subst",
-    "us28-concat-subst-dash-subst-other",
-    "us29-concat-unquoted-dash-subst",
-    "us30-concat-quoted-dash-subst",
-];
-
-#[test]
-fn s8_6_success_fixtures_parse_and_resolve() {
-    let mut failures: Vec<(&str, String)> = vec![];
-    for name in SUCCESS_FIXTURES {
-        let result = std::panic::catch_unwind(|| run_fixture(name));
-        if let Err(e) = result {
-            let msg = if let Some(s) = e.downcast_ref::<String>() {
-                s.clone()
-            } else if let Some(s) = e.downcast_ref::<&str>() {
-                (*s).to_string()
-            } else {
-                String::from("<unknown panic>")
-            };
-            failures.push((*name, msg));
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "unquoted-starts: {} fixture failures: {:#?}",
-        failures.len(),
-        failures
-    );
-}
-
 // ── Every fixture against its sidecar ───────────────────────────────────────
 //
 // xx.hocon generates one sidecar per fixture from Lightbend: `-expected.json`
 // (must parse to that JSON) or `.error` (must fail). Walking the directory
-// keeps new fixtures (us31–us67: the `+` rule and the number-lex boundaries)
-// asserted without editing a list.
+// runs every fixture xx.hocon publishes (us01–us30: E8 value-position starts
+// and concat continuations; us31–us67: the `+` rule and the number-lex
+// boundaries) without editing a list. Impl-specific assertions on top of
+// the sidecar check are overrides keyed by fixture ID.
+
+const GROUP: &str = "unquoted-starts";
+
+/// (fixture ID, extra assertions run after the fixture's sidecar check).
+type Override = (&'static str, fn(&str));
+
+/// Impl-specific assertions keyed by fixture ID. An entry whose fixture is
+/// not on disk is not yet published.
+const OVERRIDES: &[Override] = &[("us15", us15_plus_in_failed_number_lex_is_rejected)];
+
+/// One fixture against its sidecar: `.error` → must fail; `-expected.json`
+/// → must parse to that JSON; neither → a broken fetch, fail.
+fn check_sidecar(stem: &str) {
+    let env: HashMap<String, String> = HashMap::new();
+    let is_error = expected_dir().join(format!("{stem}.error")).exists();
+    if is_error {
+        if let Ok(cfg) = hocon::parse_file_with_env(fixture_path(stem), &env) {
+            panic!("{stem}: expected an error, got {:?}", config_to_json(&cfg));
+        }
+    } else if expected_json_path(stem).exists() {
+        run_fixture(stem);
+    } else {
+        panic!("{stem}: no sidecar (.error or -expected.json) — run `make testdata`");
+    }
+}
 
 #[test]
 fn s8_6_every_fixture_matches_its_sidecar() {
-    let env: HashMap<String, String> = HashMap::new();
-    let mut stems: Vec<String> = std::fs::read_dir(fixture_dir())
-        .expect("fixture dir — run `make testdata`")
-        .filter_map(|e| {
-            let name = e.ok()?.file_name().into_string().ok()?;
-            name.strip_suffix(".conf").map(str::to_string)
-        })
-        .collect();
-    stems.sort();
-    let mut failures = Vec::new();
-    for stem in &stems {
-        let is_error = expected_dir().join(format!("{stem}.error")).exists();
-        let has_json = expected_json_path(stem).exists();
-        if is_error {
-            if let Ok(cfg) = hocon::parse_file_with_env(fixture_path(stem), &env) {
-                failures.push(format!(
-                    "{stem}: expected an error, got {:?}",
-                    config_to_json(&cfg)
-                ));
-            }
-        } else if has_json {
-            if let Err(e) = std::panic::catch_unwind(|| run_fixture(stem)) {
-                let msg = e
-                    .downcast_ref::<String>()
-                    .cloned()
-                    .unwrap_or_else(|| "<panic>".into());
-                failures.push(format!("{stem}: {msg}"));
-            }
-        } else {
-            failures.push(format!("{stem}: no sidecar"));
-        }
-    }
+    let stems = fixtures::stems(GROUP, "conf");
+    fixtures::check_keys_on_disk(GROUP, &stems, OVERRIDES.iter().map(|(id, _)| *id));
     assert!(
         stems.len() >= 67,
         "expected at least us01–us67, found {}",
         stems.len()
     );
-    assert!(
-        failures.is_empty(),
-        "{} failures:\n{}",
-        failures.len(),
-        failures.join("\n")
-    );
+    fixtures::run_all(GROUP, &stems, |stem| {
+        check_sidecar(stem);
+        for (id, extra) in OVERRIDES {
+            if fixtures::id(stem) == *id {
+                extra(stem);
+            }
+        }
+    });
 }
 
 // ── us15: `+` in a number-lex run is a reserved character (E8 step 4) ──────
@@ -273,13 +212,13 @@ fn s8_6_every_fixture_matches_its_sidecar() {
 // us15 (`a = 1e+x`) carries an `.error` sidecar from Lightbend ("Reserved
 // character '+'"). Number-lex greedily consumes `[0-9.eE+-]` (`1e+x` →
 // `1e+`); when that run does not parse as a number and contains `+`, E8
-// step 4 makes it an error rather than an unquoted string.
+// step 4 makes it an error rather than an unquoted string. The override
+// pins rs.hocon's message on top of the sidecar check.
 
-#[test]
-fn s8_6_us15_plus_in_failed_number_lex_is_rejected() {
+fn us15_plus_in_failed_number_lex_is_rejected(stem: &str) {
     let env: HashMap<String, String> = HashMap::new();
-    let err = hocon::parse_file_with_env(fixture_path("us15-incomplete-exp"), &env)
-        .expect_err("us15-incomplete-exp: `1e+x` must be rejected (E8 step 4)");
+    let err = hocon::parse_file_with_env(fixture_path(stem), &env)
+        .expect_err("us15: `1e+x` must be rejected (E8 step 4)");
     assert!(
         err.to_string().contains("reserved character '+'"),
         "unexpected error: {err}"

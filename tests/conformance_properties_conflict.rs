@@ -1,23 +1,28 @@
 //! S23.4 — properties object-wins conformance tests against xx.hocon fixtures.
 //!
-//! Fixtures: tests/testdata/hocon/properties-conflict/pc01-pc04.properties
+//! Fixtures: tests/testdata/hocon/properties-conflict/*.properties (pc01-pc04 today)
 //! Expected: tests/testdata/expected/properties-conflict/*-expected.json
 //!
-//! Strategy: each test creates a temporary HOCON wrapper file that includes
+//! Strategy: each fixture gets a temporary HOCON wrapper file that includes
 //! the properties fixture (using `include`), then compares parse output against
 //! the expected JSON sidecar.
 //!
 //! RED: fails until S23.4 fix is applied to `set_nested` in `src/properties.rs`.
 
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+const GROUP: &str = "properties-conflict";
+
 fn fixture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/hocon/properties-conflict")
+    fixtures::hocon_dir(GROUP)
 }
 
 fn expected_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/expected/properties-conflict")
+    fixtures::expected_dir(GROUP)
 }
 
 fn normalize(v: &serde_json::Value) -> serde_json::Value {
@@ -140,26 +145,11 @@ fn run_pc_fixture(stem: &str) {
     );
 }
 
-/// pc01: `a=hello\na.b=world` (forward order) → `{a: {b: "world"}}` (object wins).
+/// Runs every `properties-conflict/*.properties` fetched from xx.hocon (pc01–pc04 today: forward, reverse, deep forward, deep reverse — the object wins in every order), so a
+/// fixture xx.hocon adds is run without a change here. Fails when the
+/// directory is missing or empty (a broken fetch).
 #[test]
-fn pc01_forward_object_wins() {
-    run_pc_fixture("pc01-forward");
-}
-
-/// pc02: `a.b=world\na=hello` (reverse order) → same result as pc01 (sort eliminates order).
-#[test]
-fn pc02_reverse_same_result() {
-    run_pc_fixture("pc02-reverse");
-}
-
-/// pc03: `a.b.c=v1\na.b=v2` (deep forward) → `{a: {b: {c: "v1"}}}` (object wins at deep level).
-#[test]
-fn pc03_deep_forward_object_wins() {
-    run_pc_fixture("pc03-deep-forward");
-}
-
-/// pc04: `a.b=v1\na.b.c=v2` (deep reverse) → `{a: {b: {c: "v2"}}}` (scalar at a.b discarded).
-#[test]
-fn pc04_deep_reverse_object_wins() {
-    run_pc_fixture("pc04-deep-reverse");
+fn properties_conflict_fixtures() {
+    let stems = fixtures::stems(GROUP, "properties");
+    fixtures::run_all(GROUP, &stems, run_pc_fixture);
 }

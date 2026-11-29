@@ -14,6 +14,9 @@
 //! `parse(render(tree)) == tree`, compared as canonical trees, never as text.
 //! See xx.hocon docs/extra-spec-conventions.md §E18.
 
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
 use std::path::PathBuf;
 
 #[test]
@@ -22,13 +25,9 @@ fn e18_emitter_roundtrip_corpus() {
         .join("tests")
         .join("testdata")
         .join("emitter-roundtrip");
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(entries) => entries,
-        Err(_) => {
-            eprintln!("skip: emitter-roundtrip corpus not synced — run `make testdata`");
-            return;
-        }
-    };
+    // Fails when the corpus is missing or empty: a broken fetch.
+    fixtures::stems_in(&dir, "json");
+    let entries = std::fs::read_dir(&dir).expect("emitter-roundtrip corpus");
     let mut ran = 0;
     for entry in entries {
         let path = entry.expect("read_dir entry").path();

@@ -1,3 +1,6 @@
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
 use std::fs;
 use std::path::PathBuf;
 
@@ -115,6 +118,7 @@ fn parse_and_compare(conf_path: &std::path::Path, json_path: &std::path::Path) {
 #[test]
 fn lightbend_equiv01() {
     let dir = testdata_dir().join("equiv01");
+    fixtures::stems("equiv01", "conf"); // missing or empty: a broken fetch
     let json_path = dir.join("original.json");
     for entry in fs::read_dir(&dir).unwrap() {
         let entry = entry.unwrap();
@@ -131,6 +135,7 @@ fn lightbend_equiv01() {
 #[test]
 fn lightbend_equiv02() {
     let dir = testdata_dir().join("equiv02");
+    fixtures::stems("equiv02", "conf"); // missing or empty: a broken fetch
     let json_path = dir.join("original.json");
     for entry in fs::read_dir(&dir).unwrap() {
         let entry = entry.unwrap();
@@ -145,6 +150,7 @@ fn lightbend_equiv02() {
 fn lightbend_equiv03() {
     // This test requires .properties support and include resolution
     let dir = testdata_dir().join("equiv03");
+    fixtures::stems("equiv03", "conf"); // missing or empty: a broken fetch
     let json_path = dir.join("original.json");
     let conf_path = dir.join("includes.conf");
     parse_and_compare(&conf_path, &json_path);
@@ -153,6 +159,7 @@ fn lightbend_equiv03() {
 #[test]
 fn lightbend_equiv04() {
     let dir = testdata_dir().join("equiv04");
+    fixtures::stems("equiv04", "conf"); // missing or empty: a broken fetch
     let json_path = dir.join("original.json");
     for entry in fs::read_dir(&dir).unwrap() {
         let entry = entry.unwrap();
@@ -166,6 +173,7 @@ fn lightbend_equiv04() {
 #[test]
 fn lightbend_equiv05() {
     let dir = testdata_dir().join("equiv05");
+    fixtures::stems("equiv05", "conf"); // missing or empty: a broken fetch
     let json_path = dir.join("original.json");
     for entry in fs::read_dir(&dir).unwrap() {
         let entry = entry.unwrap();
@@ -411,13 +419,8 @@ fn lightbend_suite_expected_json() {
     let testdata = testdata_dir();
     let expected_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/expected");
 
-    if !expected_dir.exists() {
-        eprintln!(
-            "Skipping: expected JSON fixtures not found at {}. Run `make testdata` first.",
-            expected_dir.display()
-        );
-        return;
-    }
+    // Fails when the directory is missing or empty: a broken fetch.
+    fixtures::stems_in(&expected_dir, "json");
 
     // Known failures — skip these (linked to open issues)
     let skip: std::collections::HashSet<&str> = [
@@ -470,13 +473,8 @@ fn lightbend_suite_expected_errors() {
     let testdata = testdata_dir();
     let expected_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/expected");
 
-    if !expected_dir.exists() {
-        eprintln!(
-            "Skipping: expected JSON fixtures not found at {}. Run `make testdata` first.",
-            expected_dir.display()
-        );
-        return;
-    }
+    // Fails when the directory is missing or empty: a broken fetch.
+    fixtures::stems_in(&expected_dir, "json");
 
     let mut tested = 0;
     for entry in fs::read_dir(&expected_dir).unwrap() {
@@ -518,15 +516,9 @@ fn subst_tokenize_success_suite() {
     let expected_dir =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/expected/subst-tokenize");
 
-    if !subst_dir.exists() || !expected_dir.exists() {
-        eprintln!(
-            "Skipping subst_tokenize_success_suite: fixtures not found. \
-             Run `make testdata` to populate. subst_dir={}, expected_dir={}",
-            subst_dir.display(),
-            expected_dir.display()
-        );
-        return;
-    }
+    // Fails when either directory is missing or empty: a broken fetch.
+    fixtures::stems_in(&subst_dir, "conf");
+    fixtures::stems_in(&expected_dir, "json");
 
     let mut tested = 0;
     for entry in fs::read_dir(&expected_dir).unwrap() {
@@ -562,13 +554,9 @@ fn subst_tokenize_error_suite() {
     let expected_dir =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/expected/subst-tokenize");
 
-    if !subst_dir.exists() || !expected_dir.exists() {
-        eprintln!(
-            "Skipping subst_tokenize_error_suite: fixtures not found. \
-             Run `make testdata` to populate."
-        );
-        return;
-    }
+    // Fails when either directory is missing or empty: a broken fetch.
+    fixtures::stems_in(&subst_dir, "conf");
+    fixtures::stems_in(&expected_dir, "json");
 
     let mut tested = 0;
     for entry in fs::read_dir(&expected_dir).unwrap() {

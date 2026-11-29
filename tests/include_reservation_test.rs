@@ -6,29 +6,36 @@
 //! - `.error` sidecar present → assert `parse_file_with_env(...).is_err()`
 //! - `-expected.json` present → assert `parse_file_with_env(...).is_ok()` + compare JSON
 //! - neither present → checked against KNOWN_LIGHTBEND_QUIRKS; error if not listed
+//!   (an include-only helper — a stem ending in `-inner`, e.g. `ir05-inner` —
+//!   is skipped: only another fixture includes it)
 //!
 //! ir03/ir04 have no xx.hocon sidecar (Lightbend silently accepts them
 //! due to tokenizer quirk — see spec §Strict-spec posture). These are
 //! listed in KNOWN_LIGHTBEND_QUIRKS and tested via per-impl override
 //! functions that assert is_err() directly (strict HOCON.md compliance).
 
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+const GROUP: &str = "include-reservation";
+
 /// Fixtures that are intentionally missing a sidecar because the Lightbend reference
 /// implementation silently accepts them (quirk, not a conformance gap).
-/// rs.hocon enforces strict HOCON.md compliance; see ir03_per_impl / ir04_per_impl below.
+/// rs.hocon enforces strict HOCON.md compliance; see `run_override` below.
 const KNOWN_LIGHTBEND_QUIRKS: &[&str] =
     &["ir03-include-dot-foo-equals", "ir04-include-nested-object"];
 
 // ── Paths ─────────────────────────────────────────────────────────────────────
 
 fn fixture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/hocon/include-reservation")
+    fixtures::hocon_dir(GROUP)
 }
 
 fn expected_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/expected/include-reservation")
+    fixtures::expected_dir(GROUP)
 }
 
 fn fixture_path(stem: &str) -> PathBuf {
@@ -135,6 +142,9 @@ fn run_fixture(stem: &str) {
     let has_json = jp.exists();
 
     if !has_error && !has_json {
+        if stem.ends_with("-inner") {
+            return;
+        }
         if KNOWN_LIGHTBEND_QUIRKS.contains(&stem) {
             eprintln!(
                 "note: include-reservation/{}.conf is a known Lightbend quirk — \
@@ -190,114 +200,42 @@ fn run_fixture(stem: &str) {
     }
 }
 
-// ── ir01–ir14 ─────────────────────────────────────────────────────────────────
-
-/// ir01: `include = 1` — parse error (S12.5)
-#[test]
-fn ir01_include_equals() {
-    run_fixture("ir01-include-equals");
-}
-
-/// ir02: `include : 1` — parse error (S12.5)
-#[test]
-fn ir02_include_colon() {
-    run_fixture("ir02-include-colon");
-}
-
-/// ir03: `include.foo = 1` — Lightbend quirk (silently accepts); rs.hocon enforces S12.5
-/// Lightbend-sidecar validation skipped via KNOWN_LIGHTBEND_QUIRKS.
-/// Per-impl override: ir03_include_dot_foo_per_impl below asserts is_err().
-#[test]
-fn ir03_include_dot_foo() {
-    run_fixture("ir03-include-dot-foo-equals");
-}
-
-/// ir04: `a = { include.bar = 1 }` — Lightbend quirk; rs.hocon enforces S12.5
-#[test]
-fn ir04_include_nested_object() {
-    run_fixture("ir04-include-nested-object");
-}
-
-/// ir05: `include "ir05-inner.conf"` — include statement still works (regression guard)
-#[test]
-fn ir05_include_statement() {
-    run_fixture("ir05-include-statement");
-}
-
-/// ir06: `"include" = 1` — quoted bypasses reservation, resolves to { include: 1 }
-#[test]
-fn ir06_quoted_include() {
-    run_fixture("ir06-quoted-include");
-}
-
-/// ir07: `foo.include = 1` — non-initial include is allowed
-#[test]
-fn ir07_include_non_initial() {
-    run_fixture("ir07-include-non-initial");
-}
-
-/// ir08: `a = include` — value-position include is an unquoted string, not a key
-#[test]
-fn ir08_include_as_value() {
-    run_fixture("ir08-include-as-value");
-}
-
-/// ir09: `include "ir09-inner.conf"` via file() form (regression guard)
-#[test]
-fn ir09_include_file_form() {
-    run_fixture("ir09-include-file-form");
-}
-
-/// ir10: `include += [1]` — += separator form, parse error (S12.5)
-#[test]
-fn ir10_include_plus_equals() {
-    run_fixture("ir10-include-plus-equals");
-}
-
-/// ir11: `"include".foo = 1` — quoted-dotted bypass; resolves to { include: { foo: 1 } }
-#[test]
-fn ir11_quoted_include_dotted() {
-    run_fixture("ir11-quoted-include-dotted");
-}
-
-/// ir12: `include\nfoo.conf` — existing include-statement parse error wins (not S12.5)
-#[test]
-fn ir12_include_newline_arg() {
-    run_fixture("ir12-include-newline-arg");
-}
-
-/// ir13: `include { x = 1 }` — object-body form, parse error (S12.5)
-#[test]
-fn ir13_include_object_body() {
-    run_fixture("ir13-include-object-body");
-}
-
-/// ir14: `a = ${include}` — substitution paths are NOT subject to the reservation
-#[test]
-fn ir14_substitution_include_path() {
-    run_fixture("ir14-substitution-include-path");
-}
-
 // ── Per-impl overrides for Lightbend quirks ───────────────────────────────────
 
-/// ir03 per-impl: rs.hocon strictly enforces S12.5 — `include.foo = 1` must fail.
-#[test]
-fn ir03_include_dot_foo_per_impl() {
-    let fp = fixture_path("ir03-include-dot-foo-equals");
+/// Impl-specific assertions beyond the sidecar check, keyed by fixture ID.
+fn run_override(stem: &str) {
     let env: HashMap<String, String> = HashMap::new();
-    assert!(
-        hocon::parse_file_with_env(&fp, &env).is_err(),
-        "ir03: include.foo = 1 must be a parse error (S12.5, HOCON.md L570)"
-    );
+    match fixtures::id(stem) {
+        // ir03 per-impl: rs.hocon strictly enforces S12.5 — `include.foo = 1` must fail.
+        "ir03" => assert!(
+            hocon::parse_file_with_env(fixture_path(stem), &env).is_err(),
+            "ir03: include.foo = 1 must be a parse error (S12.5, HOCON.md L570)"
+        ),
+        // ir04 per-impl: rs.hocon strictly enforces S12.5 — `a = { include.bar = 1 }` must fail.
+        "ir04" => assert!(
+            hocon::parse_file_with_env(fixture_path(stem), &env).is_err(),
+            "ir04: a = {{ include.bar = 1 }} must be a parse error (S12.5, HOCON.md L570)"
+        ),
+        _ => {}
+    }
 }
 
-/// ir04 per-impl: rs.hocon strictly enforces S12.5 — `a = {{ include.bar = 1 }}` must fail.
+const OVERRIDES: &[&str] = &["ir03", "ir04"];
+
+// ── Every fixture in the group ───────────────────────────────────────────────
+
+/// Runs every `include-reservation/*.conf` fetched from xx.hocon, so a
+/// fixture xx.hocon adds is run without a change here. Fails when the
+/// directory is missing or empty (a broken fetch).
 #[test]
-fn ir04_include_nested_object_per_impl() {
-    let fp = fixture_path("ir04-include-nested-object");
-    let env: HashMap<String, String> = HashMap::new();
-    assert!(
-        hocon::parse_file_with_env(&fp, &env).is_err(),
-        "ir04: a = {{ include.bar = 1 }} must be a parse error (S12.5, HOCON.md L570)"
-    );
+fn include_reservation_fixtures() {
+    let stems = fixtures::stems(GROUP, "conf");
+    fixtures::check_keys_on_disk(GROUP, &stems, KNOWN_LIGHTBEND_QUIRKS.iter().copied());
+    fixtures::check_keys_on_disk(GROUP, &stems, OVERRIDES.iter().copied());
+    fixtures::run_all(GROUP, &stems, |stem| {
+        run_fixture(stem);
+        if !stem.ends_with("-inner") {
+            run_override(stem);
+        }
+    });
 }

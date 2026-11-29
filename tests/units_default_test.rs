@@ -1,8 +1,10 @@
 //! S18.4 — string value with no unit → default unit — conformance tests.
 //!
-//! Fixtures: xx.hocon testdata/hocon/units-default/ (41 fixtures).
-//! No expected sidecars — per-impl assertions carry the assertion burden (the xx.hocon
-//! generator does not yet support accessor-time output capture; see spec §Test strategy).
+//! Runs every fixture in xx.hocon testdata/hocon/units-default/ (fetched by
+//! `make testdata`). No expected sidecars — per-impl assertions carry the
+//! assertion burden (the xx.hocon generator does not yet support accessor-time
+//! output capture; see spec §Test strategy), so every fixture on disk must have
+//! an entry in [`OVERRIDES`].
 //!
 //! Coverage:
 //!   ud01-ud08  Duration family (bare int, WS variants, fractional, negative, regression)
@@ -13,25 +15,92 @@
 //!   ud12-ud13  E21 a duration past the representable range is an error
 //!   ud14-ud20, ub09-ub13  E20 exponent forms in unit values
 
-use std::path::PathBuf;
+#[path = "common/fixtures.rs"]
+mod fixtures;
 
-fn fixture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/hocon/units-default")
+const GROUP: &str = "units-default";
+
+// ── Fixture runner ────────────────────────────────────────────────────────────
+
+/// units-default has no sidecars (the xx.hocon generator does not capture
+/// accessor-time output), so a fixture must parse and must have an override:
+/// one on disk without an override fails, since nothing would check it.
+fn run_fixture(stem: &str) {
+    let fp = fixtures::hocon_dir(GROUP).join(format!("{stem}.conf"));
+    let cfg =
+        hocon::parse_file(&fp).unwrap_or_else(|e| panic!("{GROUP}/{stem}: failed to load: {e}"));
+    let Some((_, check)) = OVERRIDES.iter().find(|(id, _)| *id == fixtures::id(stem)) else {
+        panic!("{GROUP}/{stem}: no override asserts this fixture — add one to OVERRIDES");
+    };
+    check(&cfg);
 }
 
-fn load(name: &str) -> hocon::Config {
-    let path = fixture_dir().join(name);
-    hocon::parse_file(&path).unwrap_or_else(|e| panic!("failed to load {}: {}", name, e))
+/// Runs every `units-default/*.conf`. Fails when the directory is missing or empty
+/// (a broken fetch).
+#[test]
+fn units_default_fixtures() {
+    let stems = fixtures::stems(GROUP, "conf");
+    fixtures::check_keys_on_disk(GROUP, &stems, OVERRIDES.iter().map(|(id, _)| *id));
+    fixtures::run_all(GROUP, &stems, run_fixture);
 }
+
+// ── Per-fixture overrides ─────────────────────────────────────────────────────
+
+/// A fixture ID and the check run on its parsed config.
+type Override = (&'static str, fn(&hocon::Config));
+
+/// Fixture ID → the assertions beyond its sidecar check, run after it. An ID
+/// not on disk is not yet published.
+const OVERRIDES: &[Override] = &[
+    ("ud01", ud01_duration_bare),
+    ("ud02", ud02_duration_leading_ws),
+    ("ud03", ud03_duration_trailing_ws),
+    ("ud04", ud04_duration_both_ws),
+    ("ud05", ud05_duration_fractional),
+    ("ud06", ud06_duration_negative),
+    ("ud07", ud07_duration_with_unit),
+    ("ud08", ud08_duration_ws_between),
+    ("up01", up01_period_bare),
+    ("up02", up02_period_leading_trailing_ws),
+    ("up03", up03_period_fractional_rejected),
+    ("up04", up04_period_negative),
+    ("up05", up05_period_with_unit),
+    ("ub01", ub01_bytes_bare),
+    ("ub02", ub02_bytes_leading_trailing_ws),
+    ("ub03", ub03_bytes_fractional_truncated),
+    ("ub04", ub04_bytes_negative_accessor_rejects),
+    ("ub05", ub05_bytes_with_unit),
+    ("ub06", ub06_bytes_empty_rejected),
+    ("un01", un01_empty_duration),
+    ("un02", un02_ws_only_duration),
+    ("un03", un03_unit_only_duration),
+    ("ud09", ud09_duration_fractional_exact),
+    ("ud10", ud10_duration_fractional_exact_hours),
+    ("ud11", ud11_duration_fractional_exact_no_unit),
+    ("ub07", ub07_bytes_fractional_unit_truncated),
+    ("ub08", ub08_bytes_fractional_unit_exact),
+    ("ud12", ud12_duration_overflow_rejected),
+    ("ud13", ud13_duration_overflow_fractional_rejected),
+    ("ud14", ud14_duration_exponent_unit),
+    ("ud15", ud15_duration_exponent_fraction),
+    ("ud16", ud16_duration_exponent_no_unit),
+    ("ud17", ud17_duration_exponent_number_value),
+    ("ud18", ud18_duration_negative_exponent),
+    ("ud19", ud19_duration_exponent_overflow),
+    ("ud20", ud20_duration_exponent_bad_mantissa),
+    ("ub09", ub09_bytes_exponent_unit),
+    ("ub10", ub10_bytes_exponent_no_unit),
+    ("ub11", ub11_bytes_exponent_binary),
+    ("ub12", ub12_bytes_negative_exponent_truncated),
+    ("ub13", ub13_bytes_exponent_overflow),
+];
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Duration family (ud01–ud08)
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// ud01: bare integer string → 500 ms (default unit).
-#[test]
-fn ud01_duration_bare() {
-    let cfg = load("ud01-duration-bare.conf");
+fn ud01_duration_bare(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_duration("t").unwrap(),
         std::time::Duration::from_millis(500),
@@ -40,9 +109,7 @@ fn ud01_duration_bare() {
 }
 
 /// ud02: leading whitespace before number → still 500 ms.
-#[test]
-fn ud02_duration_leading_ws() {
-    let cfg = load("ud02-duration-leading-ws.conf");
+fn ud02_duration_leading_ws(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_duration("t").unwrap(),
         std::time::Duration::from_millis(500),
@@ -51,9 +118,7 @@ fn ud02_duration_leading_ws() {
 }
 
 /// ud03: trailing whitespace after number → still 500 ms.
-#[test]
-fn ud03_duration_trailing_ws() {
-    let cfg = load("ud03-duration-trailing-ws.conf");
+fn ud03_duration_trailing_ws(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_duration("t").unwrap(),
         std::time::Duration::from_millis(500),
@@ -62,9 +127,7 @@ fn ud03_duration_trailing_ws() {
 }
 
 /// ud04: leading + trailing whitespace → still 500 ms.
-#[test]
-fn ud04_duration_both_ws() {
-    let cfg = load("ud04-duration-both-ws.conf");
+fn ud04_duration_both_ws(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_duration("t").unwrap(),
         std::time::Duration::from_millis(500),
@@ -76,9 +139,7 @@ fn ud04_duration_both_ws() {
 ///
 /// Lightbend-faithful: duration accepts fractional; `"500.5"` with ms default =
 /// 500.5 × 1_000_000 ns = 500_500_000 ns.
-#[test]
-fn ud05_duration_fractional() {
-    let cfg = load("ud05-duration-fractional.conf");
+fn ud05_duration_fractional(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_duration("t").unwrap().as_nanos(),
         500_500_000,
@@ -91,9 +152,7 @@ fn ud05_duration_fractional() {
 /// rs-specific: `std::time::Duration` is unsigned. Lightbend's `java.time.Duration` is
 /// signed. For `"-500"` rs.hocon returns `Err` rather than −500 ms. This is a documented
 /// rs-specific divergence; see CHANGELOG.
-#[test]
-fn ud06_duration_negative() {
-    let cfg = load("ud06-duration-negative.conf");
+fn ud06_duration_negative(cfg: &hocon::Config) {
     assert!(
         cfg.get_duration("t").is_err(),
         // rs-specific: std::time::Duration cannot represent negative durations.
@@ -103,9 +162,7 @@ fn ud06_duration_negative() {
 }
 
 /// ud07: string with explicit unit `"500ms"` → 500 ms (regression guard for existing path).
-#[test]
-fn ud07_duration_with_unit() {
-    let cfg = load("ud07-duration-with-unit.conf");
+fn ud07_duration_with_unit(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_duration("t").unwrap(),
         std::time::Duration::from_millis(500),
@@ -114,9 +171,7 @@ fn ud07_duration_with_unit() {
 }
 
 /// ud08: WS between number and unit `"500 ms"` → 500 ms (regression guard).
-#[test]
-fn ud08_duration_ws_between() {
-    let cfg = load("ud08-duration-ws-between.conf");
+fn ud08_duration_ws_between(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_duration("t").unwrap(),
         std::time::Duration::from_millis(500),
@@ -129,9 +184,7 @@ fn ud08_duration_ws_between() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// up01: bare integer string → 7 days (default unit = days, HOCON.md L1321).
-#[test]
-fn up01_period_bare() {
-    let cfg = load("up01-period-bare.conf");
+fn up01_period_bare(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_period("p").unwrap(),
         hocon::Period::new(0, 0, 7),
@@ -140,9 +193,7 @@ fn up01_period_bare() {
 }
 
 /// up02: leading + trailing whitespace → still 7 days.
-#[test]
-fn up02_period_leading_trailing_ws() {
-    let cfg = load("up02-period-leading-trailing-ws.conf");
+fn up02_period_leading_trailing_ws(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_period("p").unwrap(),
         hocon::Period::new(0, 0, 7),
@@ -151,9 +202,7 @@ fn up02_period_leading_trailing_ws() {
 }
 
 /// up03: fractional string `"7.5"` → Err (period is integer-only, Lightbend Integer.parseInt).
-#[test]
-fn up03_period_fractional_rejected() {
-    let cfg = load("up03-period-fractional-rejected.conf");
+fn up03_period_fractional_rejected(cfg: &hocon::Config) {
     assert!(
         cfg.get_period("p").is_err(),
         "up03: fractional '7.5' must Err (period is integer-only per Lightbend Integer.parseInt)"
@@ -161,9 +210,7 @@ fn up03_period_fractional_rejected() {
 }
 
 /// up04: negative `"-7"` → Period { years:0, months:0, days:-7 } — period allows negative at accessor (Lightbend).
-#[test]
-fn up04_period_negative() {
-    let cfg = load("up04-period-negative.conf");
+fn up04_period_negative(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_period("p").unwrap(),
         hocon::Period::new(0, 0, -7),
@@ -172,9 +219,7 @@ fn up04_period_negative() {
 }
 
 /// up05: `"7w"` → Period { years:0, months:0, days:49 } (regression guard: explicit weeks unit).
-#[test]
-fn up05_period_with_unit() {
-    let cfg = load("up05-period-with-unit.conf");
+fn up05_period_with_unit(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_period("p").unwrap(),
         hocon::Period::new(0, 0, 49),
@@ -187,9 +232,7 @@ fn up05_period_with_unit() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// ub01: bare integer string `"1024"` → 1024 bytes (default unit = bytes).
-#[test]
-fn ub01_bytes_bare() {
-    let cfg = load("ub01-bytes-bare.conf");
+fn ub01_bytes_bare(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_bytes("b").unwrap(),
         1024,
@@ -198,9 +241,7 @@ fn ub01_bytes_bare() {
 }
 
 /// ub02: whitespace-padded `" 1024 "` → 1024 bytes.
-#[test]
-fn ub02_bytes_leading_trailing_ws() {
-    let cfg = load("ub02-bytes-leading-trailing-ws.conf");
+fn ub02_bytes_leading_trailing_ws(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_bytes("b").unwrap(),
         1024,
@@ -209,9 +250,7 @@ fn ub02_bytes_leading_trailing_ws() {
 }
 
 /// ub03: fractional `"1024.5"` → 1024 bytes (truncated, Lightbend BigDecimal.toBigInteger).
-#[test]
-fn ub03_bytes_fractional_truncated() {
-    let cfg = load("ub03-bytes-fractional-truncated.conf");
+fn ub03_bytes_fractional_truncated(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_bytes("b").unwrap(),
         1024,
@@ -220,9 +259,7 @@ fn ub03_bytes_fractional_truncated() {
 }
 
 /// ub04: negative `"-1"` → Err at accessor (Lightbend positive-only invariant on byte sizes).
-#[test]
-fn ub04_bytes_negative_accessor_rejects() {
-    let cfg = load("ub04-bytes-negative-accessor-rejects.conf");
+fn ub04_bytes_negative_accessor_rejects(cfg: &hocon::Config) {
     assert!(
         cfg.get_bytes("b").is_err(),
         "ub04: negative byte size '-1' must Err at accessor (positive-only invariant)"
@@ -234,9 +271,7 @@ fn ub04_bytes_negative_accessor_rejects() {
 /// BREAKING since 1.3.0: K was previously treated as SI decimal (1_000), yielding
 /// 1_024_000 for "1024K". Per HOCON.md L1385, single-letter K maps to powers of two
 /// (1_024). Correct result: 1024 × 1024 = 1_048_576. See CHANGELOG.md for migration.
-#[test]
-fn ub05_bytes_with_unit() {
-    let cfg = load("ub05-bytes-with-unit.conf");
+fn ub05_bytes_with_unit(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_bytes("b").unwrap(),
         1_048_576,
@@ -245,9 +280,7 @@ fn ub05_bytes_with_unit() {
 }
 
 /// ub06: empty string `""` → Err (no number to parse, HOCON.md L1284).
-#[test]
-fn ub06_bytes_empty_rejected() {
-    let cfg = load("ub06-bytes-empty-rejected.conf");
+fn ub06_bytes_empty_rejected(cfg: &hocon::Config) {
     assert!(
         cfg.get_bytes("b").is_err(),
         "ub06: empty string must Err (no number present)"
@@ -259,9 +292,7 @@ fn ub06_bytes_empty_rejected() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// un01: empty string `""` → getDuration Err (no number, HOCON.md L1284).
-#[test]
-fn un01_empty_duration() {
-    let cfg = load("un01-empty-duration.conf");
+fn un01_empty_duration(cfg: &hocon::Config) {
     assert!(
         cfg.get_duration("t").is_err(),
         "un01: empty string must Err for getDuration"
@@ -269,9 +300,7 @@ fn un01_empty_duration() {
 }
 
 /// un02: whitespace-only string `"   "` → getDuration Err.
-#[test]
-fn un02_ws_only_duration() {
-    let cfg = load("un02-ws-only-duration.conf");
+fn un02_ws_only_duration(cfg: &hocon::Config) {
     assert!(
         cfg.get_duration("t").is_err(),
         "un02: whitespace-only string must Err for getDuration"
@@ -279,9 +308,7 @@ fn un02_ws_only_duration() {
 }
 
 /// un03: unit-only string `"ms"` → getDuration Err (number is required per L1284).
-#[test]
-fn un03_unit_only_duration() {
-    let cfg = load("un03-unit-only-duration.conf");
+fn un03_unit_only_duration(cfg: &hocon::Config) {
     assert!(
         cfg.get_duration("t").is_err(),
         "un03: unit-only 'ms' must Err for getDuration (number required)"
@@ -293,9 +320,7 @@ fn un03_unit_only_duration() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// ud09: `"1.001s"` → exactly 1001 ms (float path gives 1000999999 ns).
-#[test]
-fn ud09_duration_fractional_exact() {
-    let cfg = load("ud09-duration-fractional-exact.conf");
+fn ud09_duration_fractional_exact(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_duration("t").unwrap(),
         std::time::Duration::from_nanos(1_001_000_000),
@@ -304,9 +329,7 @@ fn ud09_duration_fractional_exact() {
 }
 
 /// ud10: `"2.3h"` → exactly 8280000 ms.
-#[test]
-fn ud10_duration_fractional_exact_hours() {
-    let cfg = load("ud10-duration-fractional-exact-hours.conf");
+fn ud10_duration_fractional_exact_hours(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_duration("t").unwrap(),
         std::time::Duration::from_millis(8_280_000),
@@ -315,9 +338,7 @@ fn ud10_duration_fractional_exact_hours() {
 }
 
 /// ud11: `"1.001"` (no unit = ms) → exactly 1001000 ns.
-#[test]
-fn ud11_duration_fractional_exact_no_unit() {
-    let cfg = load("ud11-duration-fractional-exact-no-unit.conf");
+fn ud11_duration_fractional_exact_no_unit(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_duration("t").unwrap(),
         std::time::Duration::from_nanos(1_001_000),
@@ -326,9 +347,7 @@ fn ud11_duration_fractional_exact_no_unit() {
 }
 
 /// ub07: `"1.0009kB"` → 1000 (truncation toward zero, not rounding).
-#[test]
-fn ub07_bytes_fractional_unit_truncated() {
-    let cfg = load("ub07-bytes-fractional-unit-truncated.conf");
+fn ub07_bytes_fractional_unit_truncated(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_bytes("b").unwrap(),
         1000,
@@ -337,9 +356,7 @@ fn ub07_bytes_fractional_unit_truncated() {
 }
 
 /// ub08: `"1.001kB"` → 1001 (exact before truncation; float gives 1000).
-#[test]
-fn ub08_bytes_fractional_unit_exact() {
-    let cfg = load("ub08-bytes-fractional-unit-exact.conf");
+fn ub08_bytes_fractional_unit_exact(cfg: &hocon::Config) {
     assert_eq!(
         cfg.get_bytes("b").unwrap(),
         1001,
@@ -352,9 +369,7 @@ fn ub08_bytes_fractional_unit_exact() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// ud12: `10^400` days (integer form) → Err.
-#[test]
-fn ud12_duration_overflow_rejected() {
-    let cfg = load("ud12-duration-overflow-rejected.conf");
+fn ud12_duration_overflow_rejected(cfg: &hocon::Config) {
     let err = cfg.get_duration("t").unwrap_err();
     assert!(
         err.message.starts_with("duration too large"),
@@ -364,9 +379,7 @@ fn ud12_duration_overflow_rejected() {
 }
 
 /// ud13: `10^400 + 0.5` days (fractional form) → Err.
-#[test]
-fn ud13_duration_overflow_fractional_rejected() {
-    let cfg = load("ud13-duration-overflow-fractional-rejected.conf");
+fn ud13_duration_overflow_fractional_rejected(cfg: &hocon::Config) {
     let err = cfg.get_duration("t").unwrap_err();
     assert!(
         err.message.starts_with("duration too large"),
@@ -383,58 +396,60 @@ fn ms(n: u64) -> std::time::Duration {
     std::time::Duration::from_millis(n)
 }
 
-#[test]
-fn ud14_to_ud18_duration_exponent_forms() {
-    for (file, expected) in [
-        ("ud14-duration-exponent-unit.conf", ms(100_000)),
-        ("ud15-duration-exponent-fraction.conf", ms(150_000)),
-        ("ud16-duration-exponent-no-unit.conf", ms(1000)),
-        ("ud17-duration-exponent-number-value.conf", ms(1000)),
-        ("ud18-duration-negative-exponent.conf", ms(1)),
-    ] {
-        assert_eq!(load(file).get_duration("t").unwrap(), expected, "{file}");
-    }
+fn exp_duration(cfg: &hocon::Config, id: &str, expected: std::time::Duration) {
+    assert_eq!(cfg.get_duration("t").unwrap(), expected, "{id}");
 }
 
-#[test]
-fn ud19_ud20_duration_exponent_errors() {
-    let err = load("ud19-duration-exponent-overflow.conf")
-        .get_duration("t")
-        .unwrap_err();
+fn ud14_duration_exponent_unit(cfg: &hocon::Config) {
+    exp_duration(cfg, "ud14", ms(100_000));
+}
+
+fn ud15_duration_exponent_fraction(cfg: &hocon::Config) {
+    exp_duration(cfg, "ud15", ms(150_000));
+}
+
+fn ud16_duration_exponent_no_unit(cfg: &hocon::Config) {
+    exp_duration(cfg, "ud16", ms(1000));
+}
+
+fn ud17_duration_exponent_number_value(cfg: &hocon::Config) {
+    exp_duration(cfg, "ud17", ms(1000));
+}
+
+fn ud18_duration_negative_exponent(cfg: &hocon::Config) {
+    exp_duration(cfg, "ud18", ms(1));
+}
+
+fn ud19_duration_exponent_overflow(cfg: &hocon::Config) {
+    let err = cfg.get_duration("t").unwrap_err();
     assert!(
         err.message.starts_with("duration too large"),
         "ud19 (E21): {}",
         err.message
     );
-    assert!(load("ud20-duration-exponent-bad-mantissa.conf")
-        .get_duration("t")
-        .is_err());
 }
 
-#[test]
-fn ub09_to_ub13_bytes_exponent_forms() {
-    assert_eq!(
-        load("ub09-bytes-exponent-unit.conf")
-            .get_bytes("b")
-            .unwrap(),
-        1_000_000
-    );
-    assert_eq!(
-        load("ub10-bytes-exponent-no-unit.conf")
-            .get_bytes("b")
-            .unwrap(),
-        1000
-    );
-    assert_eq!(
-        load("ub11-bytes-exponent-binary.conf")
-            .get_bytes("b")
-            .unwrap(),
-        204_800
-    );
-    let ub12 = load("ub12-bytes-negative-exponent-truncated.conf");
-    assert_eq!(ub12.get_bytes("b").unwrap(), 1);
-    assert_eq!(ub12.get_bytes("b2").unwrap(), 1000);
-    assert!(load("ub13-bytes-exponent-overflow.conf")
-        .get_bytes("b")
-        .is_err());
+fn ud20_duration_exponent_bad_mantissa(cfg: &hocon::Config) {
+    assert!(cfg.get_duration("t").is_err(), "ud20");
+}
+
+fn ub09_bytes_exponent_unit(cfg: &hocon::Config) {
+    assert_eq!(cfg.get_bytes("b").unwrap(), 1_000_000, "ub09");
+}
+
+fn ub10_bytes_exponent_no_unit(cfg: &hocon::Config) {
+    assert_eq!(cfg.get_bytes("b").unwrap(), 1000, "ub10");
+}
+
+fn ub11_bytes_exponent_binary(cfg: &hocon::Config) {
+    assert_eq!(cfg.get_bytes("b").unwrap(), 204_800, "ub11");
+}
+
+fn ub12_bytes_negative_exponent_truncated(cfg: &hocon::Config) {
+    assert_eq!(cfg.get_bytes("b").unwrap(), 1, "ub12");
+    assert_eq!(cfg.get_bytes("b2").unwrap(), 1000, "ub12");
+}
+
+fn ub13_bytes_exponent_overflow(cfg: &hocon::Config) {
+    assert!(cfg.get_bytes("b").is_err(), "ub13");
 }

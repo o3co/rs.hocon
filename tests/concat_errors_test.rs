@@ -9,12 +9,17 @@
 //! Convention:
 //! - `.error` sidecar present → assert `parse_file(...).is_err()`
 //! - `-expected.json` present → assert `parse_file(...).is_ok()` + compare JSON
-//! - neither present → test is skipped (prints a note)
+//! - neither present → fails, unless listed in `KNOWN_LIGHTBEND_QUIRKS`
 //!
 //! Closes: rs.hocon#65 (S10.4), rs.hocon#67 (S10.13), rs.hocon#68 (S10.19).
 
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
+
+const GROUP: &str = "concat-errors";
 
 /// Fixtures that are intentionally missing a sidecar because the Lightbend reference
 /// implementation silently accepts them (quirk, not a conformance gap).
@@ -24,11 +29,11 @@ const KNOWN_LIGHTBEND_QUIRKS: &[&str] = &["ce05-object-plus-scalar"];
 // ── Paths ─────────────────────────────────────────────────────────────────────
 
 fn fixture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/hocon/concat-errors")
+    fixtures::hocon_dir(GROUP)
 }
 
 fn expected_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/expected/concat-errors")
+    fixtures::expected_dir(GROUP)
 }
 
 fn fixture_path(stem: &str) -> PathBuf {
@@ -189,95 +194,14 @@ fn run_fixture(stem: &str) {
     }
 }
 
-// ── ce01-ce15 ─────────────────────────────────────────────────────────────────
+// ── Every fixture in the group ───────────────────────────────────────────────
 
-/// ce01: `a = [1] { b: 2 }` — array+object → error (S10.4)
+/// Runs every `concat-errors/*.conf` fetched from xx.hocon, so a fixture
+/// xx.hocon adds is run without a change here. Fails when the directory is
+/// missing or empty (a broken fetch).
 #[test]
-fn ce01_array_plus_object() {
-    run_fixture("ce01-array-plus-object");
-}
-
-/// ce02: `a = { b: 2 } [1]` — object+array → error (S10.4)
-#[test]
-fn ce02_object_plus_array() {
-    run_fixture("ce02-object-plus-array");
-}
-
-/// ce03: `a = [1, 2] 3` — array+scalar → error (S10.13)
-#[test]
-fn ce03_array_plus_scalar() {
-    run_fixture("ce03-array-plus-scalar");
-}
-
-/// ce04: `a = 3 [1, 2]` — scalar+array → error (S10.13)
-#[test]
-fn ce04_scalar_plus_array() {
-    run_fixture("ce04-scalar-plus-array");
-}
-
-/// ce05: `a = { b: 1 } x` — object+scalar → error (S10.13)
-/// Note: no expected sidecar in xx.hocon at time of fixture sync; test skips.
-#[test]
-fn ce05_object_plus_scalar() {
-    run_fixture("ce05-object-plus-scalar");
-}
-
-/// ce06: `a = x { b: 1 }` — scalar+object → error (S10.13)
-#[test]
-fn ce06_scalar_plus_object() {
-    run_fixture("ce06-scalar-plus-object");
-}
-
-/// ce07: `obj = { b: 2 }\na = [1] ${obj}` — subst-resolved object+array → error (S10.19)
-#[test]
-fn ce07_subst_obj_plus_array() {
-    run_fixture("ce07-subst-obj-plus-array");
-}
-
-/// ce08: `arr = [1]\na = ${arr} { b: 2 }` — subst-resolved array+object → error (S10.19)
-#[test]
-fn ce08_subst_array_plus_obj() {
-    run_fixture("ce08-subst-array-plus-obj");
-}
-
-/// ce09: numeric-keyed object still converts via S15 — regression guard
-#[test]
-fn ce09_numeric_obj_still_works() {
-    run_fixture("ce09-numeric-obj-still-works");
-}
-
-/// ce10: `a = [] {b:1}` — empty-array+object → error (S10.4 + S15.4)
-#[test]
-fn ce10_empty_array_plus_object() {
-    run_fixture("ce10-empty-array-plus-object");
-}
-
-/// ce11: `a = [1] {}` — array+empty-object → error (S10.4 + S15.4)
-#[test]
-fn ce11_array_plus_empty_object() {
-    run_fixture("ce11-array-plus-empty-object");
-}
-
-/// ce12: `arr = [1]\na = x ${arr}` — scalar+subst-resolved-array → error (S10.13/S10.19)
-#[test]
-fn ce12_string_concat_resolved_array() {
-    run_fixture("ce12-string-concat-resolved-array");
-}
-
-/// ce13: `obj = { b: 1 }\na = x ${obj}` — scalar+subst-resolved-object → error (S10.13/S10.19)
-#[test]
-fn ce13_string_concat_resolved_object() {
-    run_fixture("ce13-string-concat-resolved-object");
-}
-
-/// ce14: optional-missing mid-concat — omission leaves [1]+{b:2} → error (S10.4)
-#[test]
-fn ce14_optional_missing_mid_concat() {
-    run_fixture("ce14-optional-missing-mid-concat");
-}
-
-/// ce15: optional-missing trailing — fold reduces to [1] → ok (positive case)
-#[test]
-fn ce15_optional_missing_suppresses_pair() {
-    run_fixture("ce15-optional-missing-suppresses-pair");
+fn concat_errors_fixtures() {
+    let stems = fixtures::stems(GROUP, "conf");
+    fixtures::check_keys_on_disk(GROUP, &stems, KNOWN_LIGHTBEND_QUIRKS.iter().copied());
+    fixtures::run_all(GROUP, &stems, run_fixture);
 }

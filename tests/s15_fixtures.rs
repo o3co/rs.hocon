@@ -1,28 +1,82 @@
-/// S15 cross-impl fixture tests.
-///
-/// Loads each xx.hocon fixture from testdata/hocon/numeric-obj-array/ and
-/// asserts `get_list` returns the spec-canonical o3co result.
-///
-/// Per-fixture notes:
-/// - na04: empty object → getList errors (S15.4 — not converted)
-/// - na08: leading-zero key rejected (E2 divergence from Lightbend)
-/// - na10a: leading-plus key rejected (E3 divergence)
-/// - na10b: leading-minus-zero key rejected (E4 divergence)
-/// - na12: no eligible keys → getList errors
-/// - na03a/na03b: concat-side conversion (tested after resolver wiring)
-/// - na03c/na03d: multi-piece concat (tested after resolver wiring)
-use std::collections::HashMap;
-use std::path::PathBuf;
+//! S15 cross-impl fixture tests.
+//!
+//! Runs every xx.hocon fixture in `testdata/hocon/numeric-obj-array/`
+//! (fetched by `make testdata`), so a fixture xx.hocon adds is run without a
+//! change here. Each fixture is checked against its sidecar: an `.error`
+//! sidecar means parse/resolve must fail, a `-expected.json` sidecar means it
+//! must parse to that JSON. The sidecar is Lightbend's output, which keeps a
+//! numerically keyed object an object, so the o3co accessor-time conversion
+//! (`get_list`) is asserted per fixture by [`OVERRIDES`].
+//!
+//! Per-fixture notes:
+//! - na04: empty object → getList errors (S15.4 — not converted)
+//! - na08: leading-zero key rejected (E2 divergence from Lightbend)
+//! - na10a: leading-plus key rejected (E3 divergence)
+//! - na10b: leading-minus-zero key rejected (E4 divergence)
+//! - na12: no eligible keys → getList errors
+//! - na03a/na03b: concat-side conversion (tested after resolver wiring)
+//! - na03c/na03d: multi-piece concat (tested after resolver wiring)
 
-fn fixture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/hocon/numeric-obj-array")
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
+const GROUP: &str = "numeric-obj-array";
+
+// ── Fixture runner ────────────────────────────────────────────────────────────
+
+/// The generic sidecar check, then the fixture's override if it has one.
+fn run_fixture(stem: &str) {
+    if let Some(cfg) = fixtures::sidecar_check(GROUP, stem) {
+        if let Some((_, check)) = OVERRIDES.iter().find(|(id, _)| *id == fixtures::id(stem)) {
+            check(&cfg);
+        }
+    }
 }
 
-fn load_fixture(name: &str) -> hocon::Config {
-    let path = fixture_dir().join(name);
-    hocon::parse_file_with_env(&path, &HashMap::new())
-        .unwrap_or_else(|e| panic!("failed to parse {}: {}", name, e))
+/// Runs every `numeric-obj-array/*.conf`. Fails when the directory is
+/// missing or empty (a broken fetch).
+#[test]
+fn numeric_obj_array_fixtures() {
+    let stems = fixtures::stems(GROUP, "conf");
+    fixtures::check_keys_on_disk(GROUP, &stems, OVERRIDES.iter().map(|(id, _)| *id));
+    fixtures::run_all(GROUP, &stems, run_fixture);
 }
+
+// ── Per-fixture overrides: the o3co accessor-time assertions ──────────────────
+
+/// A fixture ID and the check run on its parsed config.
+type Override = (&'static str, fn(&hocon::Config));
+
+/// Fixture ID → the `get_list` / `get_config` assertions for it, run after
+/// its sidecar check. An ID not on disk is not yet published.
+const OVERRIDES: &[Override] = &[
+    ("na01", na01_basic_get_list_returns_two_elements),
+    (
+        "na02",
+        na02_lazy_get_config_still_works_and_get_list_also_works,
+    ),
+    ("na03a", na03a_concat_left_list_produces_three_elements),
+    ("na03b", na03b_concat_right_list_produces_three_elements),
+    (
+        "na03c",
+        na03c_concat_two_objs_produces_merged_object_or_list,
+    ),
+    ("na03d", na03d_concat_multi_piece_left_to_right_pairwise),
+    ("na03e", na03e_multi_piece_overlap_pairwise_fold),
+    ("na04", na04_empty_object_not_converted),
+    ("na05", na05_non_int_keys_ignored),
+    ("na06", na06_gaps_compacted),
+    ("na07", na07_sorted_by_key),
+    (
+        "na08",
+        na08_leading_zero_rejected_only_canonical_zero_eligible,
+    ),
+    ("na09", na09_negative_key_rejected),
+    ("na10a", na10a_plus_sign_rejected),
+    ("na10b", na10b_minus_zero_rejected),
+    ("na11", na11_overflow_key_rejected),
+    ("na12", na12_no_eligible_keys_errors),
+];
 
 fn scalar_raw(v: &hocon::HoconValue) -> &str {
     match v {
@@ -33,9 +87,7 @@ fn scalar_raw(v: &hocon::HoconValue) -> &str {
 
 // ── na01: basic conversion (S15.1) ────────────────────────────────────────────
 
-#[test]
-fn na01_basic_get_list_returns_two_elements() {
-    let cfg = load_fixture("na01-basic.conf");
+fn na01_basic_get_list_returns_two_elements(cfg: &hocon::Config) {
     let items = cfg
         .get_list("items")
         .expect("na01: getList on {\"0\":\"a\",\"1\":\"b\"} must succeed");
@@ -46,9 +98,7 @@ fn na01_basic_get_list_returns_two_elements() {
 
 // ── na02: laziness (S15.2) ────────────────────────────────────────────────────
 
-#[test]
-fn na02_lazy_get_config_still_works_and_get_list_also_works() {
-    let cfg = load_fixture("na02-lazy-getobject.conf");
+fn na02_lazy_get_config_still_works_and_get_list_also_works(cfg: &hocon::Config) {
     // Object access must NOT be blocked even though the object is numeric-keyed
     assert!(
         cfg.get_config("items").is_ok(),
@@ -63,9 +113,7 @@ fn na02_lazy_get_config_still_works_and_get_list_also_works() {
 
 // ── na03a: concat-time conversion, left-literal-array (S15.3) ─────────────────
 
-#[test]
-fn na03a_concat_left_list_produces_three_elements() {
-    let cfg = load_fixture("na03a-concat-left-list.conf");
+fn na03a_concat_left_list_produces_three_elements(cfg: &hocon::Config) {
     let items = cfg
         .get_list("arr")
         .expect("na03a: getList on concat result must succeed");
@@ -83,9 +131,7 @@ fn na03a_concat_left_list_produces_three_elements() {
 
 // ── na03b: concat-time conversion, right-literal-array (S15.3 symmetric) ──────
 
-#[test]
-fn na03b_concat_right_list_produces_three_elements() {
-    let cfg = load_fixture("na03b-concat-right-list.conf");
+fn na03b_concat_right_list_produces_three_elements(cfg: &hocon::Config) {
     let items = cfg
         .get_list("arr")
         .expect("na03b: getList on concat result must succeed");
@@ -103,12 +149,10 @@ fn na03b_concat_right_list_produces_three_elements() {
 
 // ── na03c: two-object concat NOT converted at concat time, BUT accessible as list ─
 
-#[test]
-fn na03c_concat_two_objs_produces_merged_object_or_list() {
+fn na03c_concat_two_objs_produces_merged_object_or_list(cfg: &hocon::Config) {
     // S10.3: obj+obj → deep-merge object. Accessor-side conversion then fires.
     // Expected: arr as object {"0":"x","1":"y","2":"z","3":"w"}, but since
     // all keys are numeric, get_list must succeed via accessor-time conversion.
-    let cfg = load_fixture("na03c-concat-two-objs.conf");
     let items = cfg
         .get_list("arr")
         .expect("na03c: getList on merged numeric object must succeed via accessor conversion");
@@ -127,13 +171,11 @@ fn na03c_concat_two_objs_produces_merged_object_or_list() {
 
 // ── na03d: multi-piece concat, left-to-right pairwise (NORMATIVE) ──────────────
 
-#[test]
-fn na03d_concat_multi_piece_left_to_right_pairwise() {
+fn na03d_concat_multi_piece_left_to_right_pairwise(cfg: &hocon::Config) {
     // obj1=${0:x,1:y}, obj2={2:z,3:w}, arr=${obj1} ${obj2} [a]
     // Step 1: join(obj1, obj2) → {0:x,1:y,2:z,3:w} (object merge)
     // Step 2: join(merged, [a]) → numericObjectToArray(merged) → [x,y,z,w] ++ [a]
     // Expected: ["x","y","z","w","a"]
-    let cfg = load_fixture("na03d-concat-multi-piece.conf");
     let items = cfg
         .get_list("arr")
         .expect("na03d: getList on multi-piece concat must succeed");
@@ -152,8 +194,7 @@ fn na03d_concat_multi_piece_left_to_right_pairwise() {
 
 // ── na03e: multi-piece concat with overlapping keys (pairwise fold regression guard) ─────
 
-#[test]
-fn na03e_multi_piece_overlap_pairwise_fold() {
+fn na03e_multi_piece_overlap_pairwise_fold(cfg: &hocon::Config) {
     // obj1={"0":"x","1":"y"}, obj2={"0":"z"}, arr=${obj1} ${obj2} [a]
     // Step 1: join(obj1, obj2) → object-merge → {"0":"z","1":"y"} (later "0" wins)
     // Step 2: join(merged, [a]) → numericObjectToArray(merged) → ["z","y"] ++ ["a"]
@@ -162,7 +203,6 @@ fn na03e_multi_piece_overlap_pairwise_fold() {
     // A single-pass loop that converts each Object element independently produces
     // wrong ["x","y","z","a"]. This fixture is the regression guard added after
     // multi-reviewer code review (2026-05-16).
-    let cfg = load_fixture("na03e-multi-piece-overlap.conf");
     let items = cfg
         .get_list("arr")
         .expect("na03e: getList on multi-piece overlap concat must succeed");
@@ -183,9 +223,7 @@ fn na03e_multi_piece_overlap_pairwise_fold() {
 
 // ── na04: empty object NOT converted (S15.4) ──────────────────────────────────
 
-#[test]
-fn na04_empty_object_not_converted() {
-    let cfg = load_fixture("na04-empty.conf");
+fn na04_empty_object_not_converted(cfg: &hocon::Config) {
     assert!(
         cfg.get_list("items").is_err(),
         "na04: empty object must NOT convert — getList must return an error"
@@ -194,9 +232,7 @@ fn na04_empty_object_not_converted() {
 
 // ── na05: non-integer keys ignored (S15.5) ────────────────────────────────────
 
-#[test]
-fn na05_non_int_keys_ignored() {
-    let cfg = load_fixture("na05-non-int-keys.conf");
+fn na05_non_int_keys_ignored(cfg: &hocon::Config) {
     let items = cfg
         .get_list("items")
         .expect("na05: getList must succeed ignoring non-int key \"foo\"");
@@ -211,9 +247,7 @@ fn na05_non_int_keys_ignored() {
 
 // ── na06: gaps compacted (S15.6) ──────────────────────────────────────────────
 
-#[test]
-fn na06_gaps_compacted() {
-    let cfg = load_fixture("na06-gaps.conf");
+fn na06_gaps_compacted(cfg: &hocon::Config) {
     let items = cfg
         .get_list("items")
         .expect("na06: getList on gapped keys must succeed");
@@ -228,9 +262,7 @@ fn na06_gaps_compacted() {
 
 // ── na07: sort by integer key (S15.7) ─────────────────────────────────────────
 
-#[test]
-fn na07_sorted_by_key() {
-    let cfg = load_fixture("na07-sort.conf");
+fn na07_sorted_by_key(cfg: &hocon::Config) {
     let items = cfg
         .get_list("items")
         .expect("na07: getList on reversed-key object must succeed");
@@ -241,10 +273,8 @@ fn na07_sorted_by_key() {
 
 // ── na08: leading-zero rejected (E2 — o3co divergence from Lightbend) ─────────
 
-#[test]
-fn na08_leading_zero_rejected_only_canonical_zero_eligible() {
+fn na08_leading_zero_rejected_only_canonical_zero_eligible(cfg: &hocon::Config) {
     // "00" is non-canonical → rejected. Only "0" is eligible → ["b"]
-    let cfg = load_fixture("na08-leading-zero.conf");
     let items = cfg
         .get_list("items")
         .expect("na08: getList must succeed with only key \"0\" eligible");
@@ -254,10 +284,8 @@ fn na08_leading_zero_rejected_only_canonical_zero_eligible() {
 
 // ── na09: negative keys rejected (Lightbend-aligned) ─────────────────────────
 
-#[test]
-fn na09_negative_key_rejected() {
+fn na09_negative_key_rejected(cfg: &hocon::Config) {
     // "-1" rejected. Only "0" eligible → ["b"]
-    let cfg = load_fixture("na09-negative.conf");
     let items = cfg
         .get_list("items")
         .expect("na09: getList must succeed with only key \"0\" eligible");
@@ -267,10 +295,8 @@ fn na09_negative_key_rejected() {
 
 // ── na10a: leading-plus rejected (E3 — o3co divergence from Lightbend) ────────
 
-#[test]
-fn na10a_plus_sign_rejected() {
+fn na10a_plus_sign_rejected(cfg: &hocon::Config) {
     // "+1" non-canonical → rejected. Only "0" eligible → ["b"]
-    let cfg = load_fixture("na10a-plus-sign.conf");
     let items = cfg
         .get_list("items")
         .expect("na10a: getList must succeed with only key \"0\" eligible");
@@ -280,10 +306,8 @@ fn na10a_plus_sign_rejected() {
 
 // ── na10b: minus-zero rejected (E4 — o3co divergence from Lightbend) ──────────
 
-#[test]
-fn na10b_minus_zero_rejected() {
+fn na10b_minus_zero_rejected(cfg: &hocon::Config) {
     // "-0" non-canonical → rejected. Only "0" eligible → ["b"]
-    let cfg = load_fixture("na10b-minus-zero.conf");
     let items = cfg
         .get_list("items")
         .expect("na10b: getList must succeed with only key \"0\" eligible");
@@ -293,10 +317,8 @@ fn na10b_minus_zero_rejected() {
 
 // ── na11: overflow rejected ───────────────────────────────────────────────────
 
-#[test]
-fn na11_overflow_key_rejected() {
+fn na11_overflow_key_rejected(cfg: &hocon::Config) {
     // "99999999999" > i32::MAX → rejected. Only "0" eligible → ["b"]
-    let cfg = load_fixture("na11-overflow.conf");
     let items = cfg
         .get_list("items")
         .expect("na11: getList must succeed with only key \"0\" eligible");
@@ -306,9 +328,7 @@ fn na11_overflow_key_rejected() {
 
 // ── na12: no eligible keys → error ───────────────────────────────────────────
 
-#[test]
-fn na12_no_eligible_keys_errors() {
-    let cfg = load_fixture("na12-no-eligible.conf");
+fn na12_no_eligible_keys_errors(cfg: &hocon::Config) {
     assert!(
         cfg.get_list("items").is_err(),
         "na12: no integer keys → getList must return an error"

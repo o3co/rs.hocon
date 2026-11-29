@@ -13,6 +13,9 @@
 //! Fixtures: xx.hocon array-root/ar01-ar03 with `.error` sidecars (see the
 //! conformance loop at the bottom).
 
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
 use hocon::HoconError;
 
 /// Assert the error is the Config (type-mismatch) variant naming the
@@ -210,10 +213,8 @@ fn s3_5_non_root_arrays_unaffected() {
 fn s3_5_conformance_fixture_loop() {
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/testdata/hocon/array-root");
-    if !dir.is_dir() {
-        eprintln!("skip: array-root fixtures missing; run `make testdata` (requires xx.hocon#64)");
-        return;
-    }
+    // Fails when the directory is missing or empty: a broken fetch.
+    fixtures::stems_in(&dir, "conf");
     let env: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut ran = 0;
     for entry in std::fs::read_dir(&dir).unwrap() {
