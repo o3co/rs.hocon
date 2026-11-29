@@ -17,7 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   NEL. Now `a = x<NEL>` is `"x<NEL>"` (was `"x"`), the key `a<NEL> = 1` is
   `a<NEL>` (was `a`), `[<NEL>]` is `["<NEL>"]` (was `[""]`), `1<NEL>` is the
   string `"1<NEL>"` (was the number 1), and `${a}<NEL>${a}` is `"1<NEL>1"`
-  (was `"11"`). The same change applies to a whole-number float string read as
+  (was `"11"`). Likewise `true<NEL>` and `null<NEL>` are strings (were a
+  boolean and null), `"x"<NEL>` is `"x<NEL>"` (the NEL starts an unquoted run
+  joined onto the quoted string), and `include<NEL>"f.conf"` is no longer an
+  include: `include<NEL>` is an ordinary key, so the line is a parse error.
+  The same change applies to a whole-number float string read as
   an integer. `get_i64`, `HoconValue::as_i64` and the serde integer path
   trimmed it with `str::trim` and no longer do. `"1.0<NEL>"`, `"1.0<NBSP>"`,
   `"1.0 "`, and the same with any other whitespace around the number, are
@@ -28,8 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whitespace.** Before, it quoted a segment only for a space or a tab, or for
   whitespace at either end as `str::trim` defines it. So `${"a<NBSP>b"}` and
   `${"<BOM>a"}` came out unquoted in the token's `value`, and `${"a<NEL>"}`
-  came out quoted. Parsing is unaffected: the parser reads the path segments,
-  not this text.
+  came out quoted. A quoted segment now also escapes C0 controls (`\u00xx`).
+  Before, a tab was written raw, so the text did not lex back. Parsing is
+  unaffected: the parser reads the path segments, not this text.
 - **BREAKING (extra-spec E8, xx.hocon#140): an unquoted run that starts with
   `-.` is text again, not a number**, as in Lightbend 1.4.10
   (lightbend/config#861) — the same as a run that starts with `.`. Lightbend

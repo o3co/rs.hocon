@@ -274,8 +274,7 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
                         || t.contains('"')
                         || t.contains('\\')
                     {
-                        let escaped = t.replace('\\', "\\\\").replace('"', "\\\"");
-                        format!("\"{}\"", escaped)
+                        quote_path_segment(t)
                     } else {
                         t.clone()
                     }
@@ -534,6 +533,25 @@ fn read_quoted_body(
     *pos += 1;
     *col += 1;
     Ok(value)
+}
+
+/// `t` as a quoted path segment that lexes back to `t`: `\\` and `"` are
+/// escaped, and so is every C0 control (`\u00xx`), which a quoted string may
+/// not hold raw (S1.2.4). U+001C-001F are HOCON whitespace, so a segment with
+/// one is quoted.
+fn quote_path_segment(t: &str) -> String {
+    let mut out = String::with_capacity(t.len() + 2);
+    out.push('"');
+    for c in t.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// Returns true if `ch` is a valid unquoted character inside a `${...}` body.

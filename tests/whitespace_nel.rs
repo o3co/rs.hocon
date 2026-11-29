@@ -53,13 +53,45 @@ fn nel_between_substitutions_is_kept() {
 /// are WrongType (`expected i64`), as in Lightbend and the other impls.
 #[test]
 fn whole_float_with_surrounding_whitespace_is_not_i64() {
-    for ws in ['\u{0085}', '\u{00A0}', '\u{2028}'] {
-        let cfg = parse_string(&format!("a = \"1.0{ws}\"")).unwrap();
-        let err = cfg.get_i64("a").unwrap_err();
-        assert_eq!(err.message, "expected i64", "U+{:04X}", ws as u32);
-        assert_eq!(cfg.get("a").unwrap().as_i64(), None, "U+{:04X}", ws as u32);
+    for ws in ['\u{0085}', '\u{00A0}', '\u{2028}', ' '] {
+        for text in [format!("1.0{ws}"), format!("{ws}1.0")] {
+            let cfg = parse_string(&format!("a = \"{text}\"")).unwrap();
+            let err = cfg.get_i64("a").unwrap_err();
+            assert_eq!(err.message, "expected i64", "{text:?}");
+            assert_eq!(cfg.get("a").unwrap().as_i64(), None, "{text:?}");
+            #[cfg(feature = "serde")]
+            assert!(cfg.get_as::<i64>("a").is_err(), "{text:?}");
+        }
     }
     let cfg = parse_string("a = \"1.0\"\nb = 1.0").unwrap();
     assert_eq!(cfg.get_i64("a").unwrap(), 1);
     assert_eq!(cfg.get_i64("b").unwrap(), 1);
+    #[cfg(feature = "serde")]
+    assert_eq!(cfg.get_as::<i64>("a").unwrap(), 1);
+}
+
+/// A substitution token's text quotes a path segment that contains HOCON
+/// whitespace, and only then: NEL is not whitespace.
+#[test]
+fn tokenize_quotes_a_subst_segment_with_hocon_whitespace() {
+    let subst = |src: &str| {
+        hocon::tokenize(src)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.kind == hocon::TokenKind::Substitution)
+            .unwrap()
+            .value
+    };
+    assert_eq!(subst("${\"a\u{A0}b\"}"), "\"a\u{A0}b\"");
+    assert_eq!(subst("${\"\u{FEFF}a\"}"), "\"\u{FEFF}a\"");
+    assert_eq!(subst("${\"a b\".c}"), "\"a b\".c");
+    assert_eq!(subst(&format!("${{\"a{NEL}\"}}")), format!("a{NEL}"));
+    // A C0 control is escaped in the quoted form, so the text lexes back to
+    // the same path: U+001C is whitespace, a tab too.
+    for src in ["${a\u{1C}b}", "${\"a\\tb\"}"] {
+        let text = subst(src);
+        assert!(!text.chars().any(|c| (c as u32) < 0x20), "{text:?}");
+        assert_eq!(subst(&format!("${{{text}}}")), text, "{src:?}");
+    }
+    assert_eq!(subst("${a\u{1C}b}"), "\"a\\u001cb\"");
 }
