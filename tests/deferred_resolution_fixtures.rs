@@ -1015,7 +1015,30 @@ enum Read {
     Json(serde_json::Value),
 }
 
-fn read(cfg: &Config, path: &str, via: Via) -> Result<Read, hocon::ConfigError> {
+/// Why a reader gave no value: the getter's error, or (a collection reader)
+/// a value left unresolved inside what the getter returned.
+#[derive(Debug)]
+enum ReadError {
+    Getter(hocon::ConfigError),
+    Unresolved(String),
+}
+
+impl From<hocon::ConfigError> for ReadError {
+    fn from(e: hocon::ConfigError) -> Self {
+        ReadError::Getter(e)
+    }
+}
+
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ReadError::Getter(e) => write!(f, "{}", e),
+            ReadError::Unresolved(what) => write!(f, "an element is not resolved: {}", what),
+        }
+    }
+}
+
+fn read(cfg: &Config, path: &str, via: Via) -> Result<Read, ReadError> {
     Ok(match via {
         Via::String => Read::Str(cfg.get_string(path)?),
         Via::I64 => Read::Int(cfg.get_i64(path)?),
@@ -1024,37 +1047,66 @@ fn read(cfg: &Config, path: &str, via: Via) -> Result<Read, hocon::ConfigError> 
         Via::SerdeI64 => Read::Int(cfg.get_as::<i64>(path)?),
         #[cfg(feature = "serde")]
         Via::SerdeF64 => Read::Double(cfg.get_as::<f64>(path)?),
-        Via::List => Read::Json(serde_json::Value::Array(
-            cfg.get_list(path)?.iter().map(value_to_json).collect(),
-        )),
+        Via::List => {
+            let items = cfg.get_list(path)?;
+            Read::Json(unwrapped(&HoconValue::Array(items))?)
+        }
         Via::Config => {
-            let rendered = hocon::_render_json_for_test(&cfg.get_config(path)?);
-            Read::Json(serde_json::from_str(&rendered).unwrap_or(serde_json::Value::Null))
+            // The getter decides whether there is an object; the value it
+            // read is then converted structurally.
+            cfg.get_config(path)?;
+            match cfg.get(path) {
+                Some(v) => Read::Json(unwrapped(v)?),
+                None => unreachable!("get_config({:?}) succeeded on no value", path),
+            }
         }
     })
 }
 
-/// A value as Lightbend's `unwrapped()` gives it in JSON: a number or a
-/// boolean is its lexeme read as JSON. A placeholder (not in a resolved
-/// list) renders as null.
-fn value_to_json(v: &HoconValue) -> serde_json::Value {
-    match v {
-        HoconValue::Object(map) => serde_json::Value::Object(
+/// A value as Lightbend's `unwrapped()` gives it in JSON. A number is read
+/// from its lexeme as a number (`05` is 5; an integer keeps its precision),
+/// never as a string. A value left unresolved inside is an error, not a
+/// null, so it cannot meet a `null` expectation.
+fn unwrapped(v: &HoconValue) -> Result<serde_json::Value, ReadError> {
+    use serde_json::Value;
+    Ok(match v {
+        HoconValue::Object(map) => Value::Object(
             map.iter()
-                .map(|(k, v)| (k.clone(), value_to_json(v)))
-                .collect(),
+                .map(|(k, v)| Ok((k.clone(), unwrapped(v)?)))
+                .collect::<Result<_, ReadError>>()?,
         ),
         HoconValue::Array(items) => {
-            serde_json::Value::Array(items.iter().map(value_to_json).collect())
+            Value::Array(items.iter().map(unwrapped).collect::<Result<_, _>>()?)
         }
         HoconValue::Scalar(sv) => match sv.value_type {
-            ScalarType::Null => serde_json::Value::Null,
-            ScalarType::String => serde_json::Value::String(sv.raw.clone()),
-            _ => serde_json::from_str(&sv.raw)
-                .unwrap_or_else(|_| serde_json::Value::String(sv.raw.clone())),
+            ScalarType::Null => Value::Null,
+            ScalarType::Boolean => match sv.raw.as_str() {
+                "true" => Value::Bool(true),
+                "false" => Value::Bool(false),
+                other => Value::String(other.to_owned()),
+            },
+            ScalarType::Number => number_json(&sv.raw),
+            _ => Value::String(sv.raw.clone()),
         },
-        _ => serde_json::Value::Null,
+        other => return Err(ReadError::Unresolved(format!("{:?}", other))),
+    })
+}
+
+/// A HOCON number lexeme as a JSON number: an integer as i64 or u64, else a
+/// finite f64. A lexeme none of those reads stays its text, so it compares
+/// unequal to any number.
+fn number_json(raw: &str) -> serde_json::Value {
+    if let Ok(i) = raw.parse::<i64>() {
+        return i.into();
     }
+    if let Ok(u) = raw.parse::<u64>() {
+        return u.into();
+    }
+    raw.parse::<f64>()
+        .ok()
+        .and_then(serde_json::Number::from_f64)
+        .map(serde_json::Value::Number)
+        .unwrap_or_else(|| serde_json::Value::String(raw.to_owned()))
 }
 
 /// What a getter assertion wants from each of its readers.
@@ -1146,8 +1198,9 @@ fn check_reader(id: &str, cfg: &Config, path: &str, via: Via, want: &Want) -> Re
     let ok = match (want, &got) {
         (Want::Value(w), Ok(v)) => v == w,
         (Want::Value(_), Err(_)) => false,
-        (Want::NotResolved, Err(e)) => e.is_not_resolved(),
-        (Want::TypeError, Err(e)) => is_type_error(cfg, path, e),
+        (Want::NotResolved, Err(ReadError::Getter(e))) => e.is_not_resolved(),
+        (Want::TypeError, Err(ReadError::Getter(e))) => is_type_error(cfg, path, e),
+        (Want::NotResolved | Want::TypeError, Err(ReadError::Unresolved(_))) => false,
         (Want::NotResolved | Want::TypeError, Ok(_)) => false,
     };
     if ok {
@@ -1470,6 +1523,59 @@ fn array_and_object_getter_assertions() {
     assert_eq!(failing_vias(&cfg, &object("list", "{x: 1}")), [Via::Config]);
 }
 
+/// `expectArray` / `expectObject` read the value structurally: a number
+/// lexeme is a number (`05` is 5, not "05"), a key with a quote or a
+/// backslash is kept, and an element left unresolved fails the assertion
+/// instead of meeting a `null`.
+#[test]
+fn collection_getters_read_the_value_structurally() {
+    let yaml = |text: &str| serde_yaml::from_str::<serde_yaml::Value>(text).unwrap();
+    let array = |v: &str| GetterAssert {
+        path: "list".to_owned(),
+        expect_array: Some(yaml(v)),
+        ..GetterAssert::default()
+    };
+    let cfg =
+        resolved("list = [05, 9007199254740993, true]\nobj { \"k\\\"q\" = 1, \"b\\\\s\" = [x] }\n");
+    assert_eq!(
+        failing_vias(&cfg, &array("[5, 9007199254740993, true]")),
+        []
+    );
+    assert_eq!(
+        failing_vias(&cfg, &array("[\"05\", 9007199254740993, true]")),
+        [Via::List]
+    );
+    assert_eq!(
+        failing_vias(&cfg, &array("[5, 9007199254740992, true]")),
+        [Via::List]
+    );
+    let object = GetterAssert {
+        path: "obj".to_owned(),
+        expect_object: Some(yaml("{'k\"q': 1, 'b\\s': [x]}")),
+        ..GetterAssert::default()
+    };
+    assert_eq!(failing_vias(&cfg, &object), []);
+
+    let kept = hocon::parse_string_with_options(
+        "list = [${missing}]\nobj { x = ${missing} }\n",
+        ParseOptions::defaults().with_resolve_substitutions(false),
+    )
+    .expect("parse")
+    .resolve(
+        ResolveOptions::defaults()
+            .with_use_system_environment(false)
+            .with_allow_unresolved(true),
+    )
+    .expect("resolve");
+    assert_eq!(failing_vias(&kept, &array("[null]")), [Via::List]);
+    let null_member = GetterAssert {
+        path: "obj".to_owned(),
+        expect_object: Some(yaml("{x: null}")),
+        ..GetterAssert::default()
+    };
+    assert_eq!(failing_vias(&kept, &null_member), [Via::Config]);
+}
+
 /// A getter assertion that does not set exactly one `expect…` key, or sets
 /// `probe` off an `expectError` or to another getter, is a schema error that
 /// no known gap can match.
@@ -1546,6 +1652,22 @@ fn getter_value_must_be_its_yaml_type() {
     assert!(parse("{ path: a, expectDouble: 1 }").is_err());
     assert!(parse("{ path: a, expectDouble: \"1.0\" }").is_err());
     assert_eq!(parse("{ path: a }").unwrap().expect_double, None);
+    // A key that is written is not null: null is not an omitted key.
+    for key in [
+        "probe",
+        "expectInt",
+        "expectDouble",
+        "expectString",
+        "expectArray",
+        "expectObject",
+        "expectError",
+    ] {
+        assert!(
+            parse(&format!("{{ path: a, {}: null }}", key)).is_err(),
+            "{}: null",
+            key
+        );
+    }
 }
 
 /// A fresh, empty scenario directory (and expected directory) under the
@@ -1588,6 +1710,20 @@ fn unknown_keys_fail_the_run() {
         (
             "getter-bool",
             DR63.replace("expectInt: 1 }", "expectInt: 1, expectBool: true }"),
+        ),
+        (
+            "explicit-null-second-key",
+            DR63.replace(
+                "expectDouble: 1.0 }",
+                "expectDouble: 1.0, expectInt: null }",
+            ),
+        ),
+        (
+            "explicit-null-expect-key",
+            DR63.replace(
+                "  isResolved: true\n",
+                "  isResolved: true\n  errorAt: null\n",
+            ),
         ),
         (
             "double-written-as-int",

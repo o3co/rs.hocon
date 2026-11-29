@@ -75,17 +75,17 @@ pub struct Step {
 #[serde(deny_unknown_fields)]
 pub struct Expect {
     pub outcome: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "non_null")]
     pub json: Option<String>,
-    #[serde(default, rename = "isResolved")]
+    #[serde(default, rename = "isResolved", deserialize_with = "non_null")]
     pub is_resolved: Option<bool>,
     #[serde(default)]
     pub getter: Vec<GetterAssert>,
-    #[serde(default, rename = "errorAt")]
+    #[serde(default, rename = "errorAt", deserialize_with = "non_null")]
     pub error_at: Option<usize>,
-    #[serde(default, rename = "errorCategory")]
+    #[serde(default, rename = "errorCategory", deserialize_with = "non_null")]
     pub error_category: Option<String>,
-    #[serde(default, rename = "errorContains")]
+    #[serde(default, rename = "errorContains", deserialize_with = "non_null")]
     pub error_contains: Option<String>,
 }
 
@@ -98,19 +98,19 @@ pub struct GetterAssert {
     pub path: String,
     /// `int` or `double`: probe `expectError` with that getter instead of
     /// the string getter.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "non_null")]
     pub probe: Option<String>,
     #[serde(default, rename = "expectString", deserialize_with = "yaml_string")]
     pub expect_string: Option<String>,
-    #[serde(default, rename = "expectInt")]
+    #[serde(default, rename = "expectInt", deserialize_with = "non_null")]
     pub expect_int: Option<i64>,
     #[serde(default, rename = "expectDouble", deserialize_with = "yaml_float")]
     pub expect_double: Option<f64>,
-    #[serde(default, rename = "expectArray")]
+    #[serde(default, rename = "expectArray", deserialize_with = "non_null")]
     pub expect_array: Option<serde_yaml::Value>,
-    #[serde(default, rename = "expectObject")]
+    #[serde(default, rename = "expectObject", deserialize_with = "non_null")]
     pub expect_object: Option<serde_yaml::Value>,
-    #[serde(default, rename = "expectError")]
+    #[serde(default, rename = "expectError", deserialize_with = "non_null")]
     pub expect_error: Option<String>,
 }
 
@@ -140,5 +140,24 @@ fn yaml_float<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::
             "expectDouble must be a YAML float with a decimal point, got {:?}",
             v
         ))),
+    }
+}
+
+/// An optional key that, when written, is not null. An omitted key is `None`
+/// (`serde(default)`); `key: null` is a schema error, not an omitted key —
+/// otherwise `expectInt: null` next to another `expect…` key would not count
+/// as a second expectation, and `isResolved: null` would skip its check.
+fn non_null<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    match serde_yaml::Value::deserialize(d)? {
+        serde_yaml::Value::Null => Err(serde::de::Error::custom(
+            "a key that is written must not be null",
+        )),
+        v => T::deserialize(v)
+            .map(Some)
+            .map_err(serde::de::Error::custom),
     }
 }
