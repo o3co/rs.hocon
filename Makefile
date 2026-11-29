@@ -35,6 +35,7 @@ testdata:
 	trap 'rm -rf "$$tmpdir"' EXIT INT TERM; \
 	curl -sfL "https://github.com/$(TESTDATA_REPO)/archive/$$sha.tar.gz" -o "$$tmpdir/archive.tar.gz"; \
 	tar xzf "$$tmpdir/archive.tar.gz" -C "$$tmpdir" --strip-components=1; \
+	rm -f .xx-hocon-version; \
 	rm -rf "$(TESTDATA_DIR)" "$(EXPECTED_DIR)"; \
 	mkdir -p "$(TESTDATA_DIR)" "$(EXPECTED_DIR)"; \
 	cp -R "$$tmpdir/testdata/hocon/." "$(TESTDATA_DIR)/"; \

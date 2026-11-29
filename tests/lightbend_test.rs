@@ -588,3 +588,59 @@ fn subst_tokenize_error_suite() {
         tested
     );
 }
+
+// --- Every fetched case reaches a suite above ---
+
+/// Root-mirror `.conf` files with no expected sidecar: (stem, why). Lightbend's
+/// own tests use them as inputs (include targets, classpath / env / validation
+/// API tests); xx.hocon generates no expected output for them.
+const ROOT_INPUTS: &[(&str, &str)] = &[
+    ("a_1", "include target"),
+    ("b_2", "include target"),
+    ("env-variables", "Lightbend env-variable API test input"),
+    (
+        "include-from-list",
+        "Lightbend parser test input (include inside a list)",
+    ),
+    ("onclasspath", "Lightbend classpath-load test input"),
+    ("test03-included", "include target of test03.conf"),
+    ("validate-invalid", "Lightbend checkValid API test input"),
+    ("validate-reference", "Lightbend checkValid API test input"),
+];
+
+/// The suites above walk the expected directories, so a `.conf` without the
+/// sidecar they read would be skipped without a word. Every root-mirror
+/// `.conf` has `-expected.json` or `-expected-error.json`, or is a listed
+/// input; every subst-tokenize `.conf` has exactly one of the two.
+#[test]
+fn every_root_and_subst_tokenize_conf_reaches_a_suite() {
+    let sidecars = |expected: PathBuf, stem: &str| {
+        ["-expected.json", "-expected-error.json"]
+            .iter()
+            .filter(|s| expected.join(format!("{stem}{s}")).exists())
+            .count()
+    };
+    let mut unrun = Vec::new();
+    for stem in fixtures::stems("", "conf") {
+        let n = sidecars(fixtures::expected_dir(""), &stem);
+        let input = ROOT_INPUTS.iter().any(|(s, _)| *s == stem);
+        if (n == 1) == input || n > 1 {
+            unrun.push(format!(
+                "{stem}.conf ({n} sidecar(s), listed as input: {input})"
+            ));
+        }
+    }
+    for stem in fixtures::stems("subst-tokenize", "conf") {
+        let n = sidecars(fixtures::expected_dir("subst-tokenize"), &stem);
+        if n != 1 {
+            unrun.push(format!("subst-tokenize/{stem}.conf ({n} sidecar(s))"));
+        }
+    }
+    let on_disk = fixtures::stems("", "conf");
+    fixtures::check_keys_on_disk("root", &on_disk, ROOT_INPUTS.iter().map(|(s, _)| *s));
+    assert!(
+        unrun.is_empty(),
+        "fetched cases no suite runs (want exactly one sidecar, or a ROOT_INPUTS entry):\n{}",
+        unrun.join("\n")
+    );
+}

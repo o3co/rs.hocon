@@ -274,8 +274,13 @@ fn corpus_groups() -> Vec<String> {
     groups
 }
 
-fn is_include_target(stem: &str) -> bool {
+/// An include target: a `-inner` stem with no sidecar. A `-inner` stem that
+/// has a sidecar is a case like any other.
+fn is_include_target(group: &str, stem: &str) -> bool {
+    let expected = fixtures::expected_dir(group);
     stem.ends_with("-inner")
+        && !expected.join(format!("{stem}.error")).exists()
+        && !expected.join(format!("{stem}-expected.json")).exists()
 }
 
 // ── Runner ────────────────────────────────────────────────────────────────────
@@ -341,7 +346,7 @@ fn corpus_fixtures() {
     let mut cases = Vec::new();
     for group in &groups {
         for stem in fixtures::stems(group, "conf") {
-            if is_include_target(&stem) {
+            if is_include_target(group, &stem) {
                 continue;
             }
             if stem.ends_with("-pending-step-b") {
@@ -353,6 +358,10 @@ fn corpus_fixtures() {
             cases.push(format!("{group}/{stem}"));
         }
     }
+    assert!(
+        !cases.is_empty(),
+        "no corpus case in {groups:?} — the fetch is broken; run `make testdata`"
+    );
     let on_disk: Vec<String> = cases
         .iter()
         .map(|c| {

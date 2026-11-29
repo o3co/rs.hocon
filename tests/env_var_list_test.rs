@@ -153,15 +153,24 @@ fn config_to_json(config: &hocon::Config) -> serde_json::Value {
 
 // ── Fixture helpers ───────────────────────────────────────────────────────────
 
-/// Parses a fixture with its `.env` sidecar as the whole environment. A
-/// fixture without one (ev12c, which routes through native Lightbend) gets an
-/// empty environment.
+/// Fixtures with no `.env` sidecar by design: ev12c routes through native
+/// Lightbend (xx.hocon docs/fixture-conventions.md, "Hybrid mode").
+const NO_ENV_SIDECAR: &[&str] = &["ev12c"];
+
+/// Parses a fixture with its `.env` sidecar as the whole environment. Only a
+/// [`NO_ENV_SIDECAR`] fixture may lack one (it gets an empty environment);
+/// for any other, a missing sidecar is a broken fetch and fails.
 fn parse_fixture_with_env(name: &str) -> Result<hocon::Config, hocon::HoconError> {
     let ep = env_path(name);
-    let env = if ep.exists() {
-        parse_env_sidecar(&ep)
-    } else {
+    let env = if NO_ENV_SIDECAR.contains(&fixtures::id(name)) {
         HashMap::new()
+    } else {
+        assert!(
+            ep.exists(),
+            "env-var-list/{name}: missing .env sidecar {} — run `make testdata`",
+            ep.display()
+        );
+        parse_env_sidecar(&ep)
     };
     hocon::parse_file_with_env(fixture_path(name), &env)
 }
