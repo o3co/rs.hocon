@@ -33,8 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#215](https://github.com/o3co/rs.hocon/issues/215)).** The token's `value`
   now quotes every segment that would not lex back unquoted: a segment that
   contains HOCON whitespace or a character an unquoted path cannot hold, or
-  that starts with `-` with no digit after it. Before, it quoted only for
-  `.`, `"`, `\`, a space, a tab, or whitespace at either end as `str::trim`
+  that starts with `-` with no digit after it. Before, it quoted only an empty
+  segment, or one with `.`, `"`, `\`, a space, a tab, or whitespace at either end as `str::trim`
   defines it. So `${"a:b"}`, `${"-a"}`, `${"a<NBSP>b"}` and `${"<BOM>a"}`
   came out unquoted, and `${"a<NEL>"}` came out quoted. A quoted segment
   also escapes C0 controls (`\u00xx`); before, a tab or another control

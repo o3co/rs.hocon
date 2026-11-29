@@ -135,6 +135,11 @@ fn tokenize_subst_text_lexes_back_to_the_same_path() {
         ("${-1.x}".to_owned(), "-1.x".to_owned()),
         ("${a-b.c_d}".to_owned(), "a-b.c_d".to_owned()),
         (format!("${{a{NEL}}}"), format!("a{NEL}")),
+        ("${\"-\u{663}\"}".to_owned(), "\"-\u{663}\"".to_owned()),
+        ("${a\u{1}b}".to_owned(), "a\u{1}b".to_owned()),
+        ("${\"a$b\"}".to_owned(), "\"a$b\"".to_owned()),
+        ("${\"a[0]\"}".to_owned(), "\"a[0]\"".to_owned()),
+        ("${123}".to_owned(), "123".to_owned()),
     ] {
         let first = token(&src);
         assert_eq!(first.value, want, "{src:?}");
