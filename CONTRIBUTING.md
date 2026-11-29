@@ -28,11 +28,19 @@ make test       # cargo test, --features serde and --all-features
 ```
 
 `make testdata` downloads the shared conformance fixtures from
-[o3co/xx.hocon](https://github.com/o3co/xx.hocon) into `tests/testdata/`. They
-are gitignored, so on a fresh clone `cargo test` fails with missing-fixture
-errors until you run it. It pins the fetched commit in `.xx-hocon-version` and
-skips the download while that pin is current; run it again to pick up new
-fixtures.
+[o3co/xx.hocon](https://github.com/o3co/xx.hocon) into `tests/testdata/`
+(`hocon/`, `expected/`, `format-ingestion/`, `emitter-roundtrip/`). xx.hocon is
+their only source: none of them is committed, so on a fresh clone `cargo test`
+fails with missing-fixture errors until you run it. It pins the fetched commit
+in `.xx-hocon-version` and skips the download while that pin is current; run it
+again to pick up new fixtures.
+
+Fixture tests enumerate their group's directory rather than naming fixtures,
+so a fixture xx.hocon adds runs on the next fetch, and a group directory that
+is missing or empty fails the test (see `tests/common/fixtures.rs`). Groups
+without a runner of their own are run by `tests/conformance_corpus.rs`.
+Rust-specific inputs live in `tests/testdata/*.conf`, outside the fetched
+directories.
 
 ## Testing
 

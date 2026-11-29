@@ -2,10 +2,10 @@ TESTDATA_REPO  := o3co/xx.hocon
 TESTDATA_REF   := main
 TESTDATA_DIR   := tests/testdata/hocon
 EXPECTED_DIR   := tests/testdata/expected
-# Fetched-only (gitignored) subdir used as the "fixtures already present"
-# sentinel. tests/testdata/hocon/ also holds git-tracked vendored fixtures, so
-# the dir's mere existence is NOT evidence the fetched-only fixtures (which the
-# conformance tests need) were downloaded — only a fetched-only subdir is.
+# A fetched subdir used as the "fixtures already present" sentinel. Nothing
+# under tests/testdata/{hocon,expected,format-ingestion,emitter-roundtrip}/ is
+# committed: xx.hocon is their only source, and every fixture test enumerates
+# the fetched directories (an empty or missing one fails the test).
 FETCH_SENTINEL := $(TESTDATA_DIR)/concat-errors
 
 .PHONY: testdata test
@@ -26,16 +26,17 @@ testdata:
 	  exit 1; \
 	fi; \
 	if [ -f .xx-hocon-version ] && [ -d "$(EXPECTED_DIR)" ] && [ -d "$(FETCH_SENTINEL)" ] && \
-	   [ -d tests/testdata/emitter-roundtrip ] && \
+	   [ -d tests/testdata/emitter-roundtrip ] && [ -d tests/testdata/format-ingestion ] && \
 	   [ "$$sha" = "$$(cat .xx-hocon-version)" ]; then \
 	  echo "Fixtures up to date ($$sha)"; \
 	  exit 0; \
 	fi; \
 	tmpdir="$$(mktemp -d)"; \
 	trap 'rm -rf "$$tmpdir"' EXIT INT TERM; \
-	mkdir -p "$(TESTDATA_DIR)" "$(EXPECTED_DIR)"; \
 	curl -sfL "https://github.com/$(TESTDATA_REPO)/archive/$$sha.tar.gz" -o "$$tmpdir/archive.tar.gz"; \
 	tar xzf "$$tmpdir/archive.tar.gz" -C "$$tmpdir" --strip-components=1; \
+	rm -rf "$(TESTDATA_DIR)" "$(EXPECTED_DIR)"; \
+	mkdir -p "$(TESTDATA_DIR)" "$(EXPECTED_DIR)"; \
 	cp -R "$$tmpdir/testdata/hocon/." "$(TESTDATA_DIR)/"; \
 	cp -R "$$tmpdir/expected/hocon/." "$(EXPECTED_DIR)/"; \
 	if [ -d "$$tmpdir/testdata/format-ingestion" ]; then \

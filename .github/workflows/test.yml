@@ -25,8 +25,8 @@ jobs:
       # No cache: `make testdata` fetches the fixtures fresh each run (a small
       # tarball). Caching only part of the fixture tree previously left the
       # fetched-only `.conf` files absent on warm-cache jobs (#101 resurfaced),
-      # and caching the whole tree would clobber git-tracked fixtures with stale
-      # cached copies. Fetching is ~1-2s and always correct.
+      # and a cached tree goes stale as xx.hocon adds fixtures. Fetching is
+      # ~1-2s and always correct.
       - name: Fetch testdata fixtures
         run: make testdata
       - run: cargo test

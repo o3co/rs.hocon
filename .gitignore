@@ -13,8 +13,10 @@
 # Superpowers (development process artifacts)
 docs/superpowers/
 
-# Fetched testdata from xx.hocon (run `make testdata` to populate)
+# Fetched testdata from xx.hocon (run `make testdata` to populate). xx.hocon
+# is the only source of these fixtures; none of them is committed.
 tests/testdata/expected/
 tests/testdata/hocon/
 tests/testdata/emitter-roundtrip/
+tests/testdata/format-ingestion/
 .xx-hocon-version
