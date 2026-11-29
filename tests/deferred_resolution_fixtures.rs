@@ -174,7 +174,7 @@ const PADDED_DOUBLE: &[GapKind] = &[
 
 /// The integer getter, and serde i64, reject a padded integer string or the
 /// fraction "1.5" at `a`.
-const STRING_INT: [GapKind; if cfg!(feature = "serde") { 2 } else { 1 }] = [
+const STRING_INT: &[GapKind] = &[
     GapKind::Getter {
         path: "a",
         via: Via::I64,
@@ -300,7 +300,7 @@ const SCENARIO_KNOWN_GAPS: &[GapEntry] = &[
     ("dr64", PADDED_DOUBLE, XX171_PADDING),
     ("dr65", PADDED_INT_AND_DOUBLE, XX171_PADDING),
     ("dr66", PADDED_INT_AND_DOUBLE, XX171_PADDING),
-    ("dr72", &STRING_INT, XX171_FRACTION),
+    ("dr72", STRING_INT, XX171_FRACTION),
 ];
 
 /// Why a scenario did not pass. The typed variants are the ones a known gap
@@ -961,11 +961,12 @@ enum Via {
     I64,
     /// `get_f64` (Lightbend `getDouble`): `expectDouble`, `probe: double`.
     F64,
-    /// serde, `get_as::<i64>`: the typed decoding path, asserted with
-    /// `get_i64` (xx fixture-conventions, "Typed number getters").
+    /// serde, `get_as::<i64>`: the typed decoding path, held to the same
+    /// expectations as `get_i64` (xx fixture-conventions, "Typed number
+    /// getters").
     #[cfg(feature = "serde")]
     SerdeI64,
-    /// serde, `get_as::<f64>`, asserted with `get_f64`.
+    /// serde, `get_as::<f64>`, held to the same expectations as `get_f64`.
     #[cfg(feature = "serde")]
     SerdeF64,
     /// `get_list` (Lightbend `getList`): `expectArray`.
@@ -1180,7 +1181,10 @@ fn check_reader(id: &str, cfg: &Config, path: &str, via: Via, want: &Want) -> Re
 /// Whether a getter error at `path` is Lightbend's WrongType: the value is
 /// there but the getter rejects its type. Not a missing key, not NotResolved,
 /// and not a null — rs.hocon rejects a null as a type mismatch too, where
-/// Lightbend raises ConfigException.Null.
+/// Lightbend raises ConfigException.Null. Decided on the value, not on the
+/// message: the getters say `expected <type>`, serde `cannot parse … as
+/// <type>`, and on a value that is there and resolved neither has another
+/// error to give.
 fn is_type_error(cfg: &Config, path: &str, e: &hocon::ConfigError) -> bool {
     let value = cfg.get(path);
     let is_null = matches!(
@@ -1525,6 +1529,25 @@ expect:
     - { path: "a", expectDouble: 1.0 }
 "#;
 
+/// A getter value of another YAML type than its key's is a schema error, as
+/// in Lightbend's runner: `expectString: true` is a boolean, `expectDouble:
+/// 1` an integer.
+#[test]
+fn getter_value_must_be_its_yaml_type() {
+    let parse = |text: &str| serde_yaml::from_str::<GetterAssert>(text);
+    assert!(parse("{ path: a, expectString: \"010\" }").is_ok());
+    assert!(parse("{ path: a, expectString: true }").is_err());
+    assert_eq!(
+        parse("{ path: a, expectDouble: 1.5 }")
+            .unwrap()
+            .expect_double,
+        Some(1.5)
+    );
+    assert!(parse("{ path: a, expectDouble: 1 }").is_err());
+    assert!(parse("{ path: a, expectDouble: \"1.0\" }").is_err());
+    assert_eq!(parse("{ path: a }").unwrap().expect_double, None);
+}
+
 /// A fresh, empty scenario directory (and expected directory) under the
 /// cargo target tmpdir.
 fn corpus_dir(name: &str) -> (PathBuf, PathBuf) {
@@ -1564,7 +1587,11 @@ fn unknown_keys_fail_the_run() {
         ),
         (
             "getter-bool",
-            DR63.replace("expectInt: 1 }", "expectBool: true }"),
+            DR63.replace("expectInt: 1 }", "expectInt: 1, expectBool: true }"),
+        ),
+        (
+            "double-written-as-int",
+            DR63.replace("expectDouble: 1.0", "expectDouble: 1"),
         ),
         (
             "expect",

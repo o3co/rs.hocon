@@ -100,11 +100,11 @@ pub struct GetterAssert {
     /// the string getter.
     #[serde(default)]
     pub probe: Option<String>,
-    #[serde(default, rename = "expectString")]
+    #[serde(default, rename = "expectString", deserialize_with = "yaml_string")]
     pub expect_string: Option<String>,
     #[serde(default, rename = "expectInt")]
     pub expect_int: Option<i64>,
-    #[serde(default, rename = "expectDouble")]
+    #[serde(default, rename = "expectDouble", deserialize_with = "yaml_float")]
     pub expect_double: Option<f64>,
     #[serde(default, rename = "expectArray")]
     pub expect_array: Option<serde_yaml::Value>,
@@ -112,4 +112,31 @@ pub struct GetterAssert {
     pub expect_object: Option<serde_yaml::Value>,
     #[serde(default, rename = "expectError")]
     pub expect_error: Option<String>,
+}
+
+/// An `expectString` written as a YAML string. An unquoted `true` or `1` is
+/// another YAML type: Lightbend's runner rejects it rather than compare a
+/// value the author did not write, and so does this one. (serde_yaml reads
+/// an unquoted `010` as the string "010"; SnakeYAML, as an integer.)
+fn yaml_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    match serde_yaml::Value::deserialize(d)? {
+        serde_yaml::Value::String(s) => Ok(Some(s)),
+        other => Err(serde::de::Error::custom(format!(
+            "expectString must be a YAML string, got {:?}",
+            other
+        ))),
+    }
+}
+
+/// An `expectDouble` written as a YAML float (`1.0`, not `1`), as
+/// Lightbend's runner requires.
+fn yaml_float<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    let v = serde_yaml::Value::deserialize(d)?;
+    match v.as_f64() {
+        Some(f) if v.as_i64().is_none() && v.as_u64().is_none() => Ok(Some(f)),
+        _ => Err(serde::de::Error::custom(format!(
+            "expectDouble must be a YAML float with a decimal point, got {:?}",
+            v
+        ))),
+    }
 }

@@ -318,7 +318,15 @@ fn issue68_unquoted_forbidden_fixtures() {
 
 /// A fresh, empty fixture directory and expected directory.
 fn group_dirs(name: &str) -> (PathBuf, PathBuf) {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("uf-group-{}", name));
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "uf-group-{}-{}",
+        name,
+        if cfg!(feature = "serde") {
+            "serde"
+        } else {
+            "plain"
+        }
+    ));
     let _ = std::fs::remove_dir_all(&root);
     let (dir, expected) = (root.join("conf"), root.join("expected"));
     std::fs::create_dir_all(&dir).unwrap();
