@@ -68,7 +68,11 @@ pub struct Step {
     pub r#as: String,
 }
 
+/// The `expect:` block. An unknown key is a schema error that fails the
+/// scenario, not a key to skip (xx docs/fixture-conventions.md, "Unknown
+/// keys"): a skipped key would pass without being checked.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Expect {
     pub outcome: String,
     #[serde(default)]
@@ -85,15 +89,27 @@ pub struct Expect {
     pub error_contains: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+/// One getter assertion. It sets exactly one `expect…` key (checked by the
+/// runner); `probe` applies to `expectError` only. An unknown key is a schema
+/// error, as on [`Expect`].
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GetterAssert {
     pub path: String,
+    /// `int` or `double`: probe `expectError` with that getter instead of
+    /// the string getter.
+    #[serde(default)]
+    pub probe: Option<String>,
     #[serde(default, rename = "expectString")]
     pub expect_string: Option<String>,
     #[serde(default, rename = "expectInt")]
     pub expect_int: Option<i64>,
-    #[serde(default, rename = "expectBool")]
-    pub expect_bool: Option<bool>,
+    #[serde(default, rename = "expectDouble")]
+    pub expect_double: Option<f64>,
+    #[serde(default, rename = "expectArray")]
+    pub expect_array: Option<serde_yaml::Value>,
+    #[serde(default, rename = "expectObject")]
+    pub expect_object: Option<serde_yaml::Value>,
     #[serde(default, rename = "expectError")]
     pub expect_error: Option<String>,
 }

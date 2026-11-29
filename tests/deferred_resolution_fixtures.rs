@@ -12,7 +12,7 @@
 //! through the public hocon API and compared against Lightbend ground truth.
 
 mod common;
-use common::yaml_scenario::{Expect, Scenario, Step};
+use common::yaml_scenario::{Expect, GetterAssert, Scenario, Step};
 
 use hocon::{Config, HoconValue, ParseOptions, ResolveOptions, ScalarType};
 use std::collections::HashMap;
@@ -98,13 +98,14 @@ enum GapKind {
     },
     /// A success scenario's step `step` raises an error containing `got`.
     StepError { step: usize, got: &'static str },
-    /// The `expectError: NotResolved` getter at `path` does not raise
-    /// NotResolved.
-    GetterNotNotResolved { path: &'static str },
-    /// The value or TypeError getter at `path` fails with a message
-    /// containing `got`.
+    /// The `expectError: NotResolved` getter at `path`, read with `via`,
+    /// does not raise NotResolved.
+    GetterNotNotResolved { path: &'static str, via: Via },
+    /// The value or TypeError getter at `path`, read with `via`, fails with
+    /// a message containing `got`.
     Getter {
         path: &'static str,
+        via: Via,
         got: &'static str,
     },
 }
@@ -130,16 +131,72 @@ impl GapKind {
                 *s == step && msg.contains(got)
             }
             (
-                GapKind::GetterNotNotResolved { path },
-                Failure::GetterNotNotResolved { path: p, .. },
-            ) => p == path,
-            (GapKind::Getter { path, got }, Failure::Getter { path: p, msg }) => {
-                p == path && msg.contains(got)
-            }
+                GapKind::GetterNotNotResolved { path, via },
+                Failure::GetterNotNotResolved {
+                    path: p, via: v, ..
+                },
+            ) => p == path && *v == via,
+            (
+                GapKind::Getter { path, via, got },
+                Failure::Getter {
+                    path: p,
+                    via: v,
+                    msg,
+                },
+            ) => p == path && *v == via && msg.contains(got),
             _ => false,
         }
     }
 }
+
+const XX171_PADDING: &str = "pending xx.hocon#171 (fixtures: xx.hocon#172): Lightbend's \
+     typed getters trim code points <= U+0020 around a number string; whether every \
+     implementation must is open";
+
+const XX171_FRACTION: &str = "pending xx.hocon#171 (fixtures: xx.hocon#172): Lightbend's \
+     integer getter truncates the string \"1.5\" to 1; whether every implementation must \
+     is open";
+
+/// The double getter, and serde f64, reject a padded number string at `a`.
+const PADDED_DOUBLE: &[GapKind] = &[
+    GapKind::Getter {
+        path: "a",
+        via: Via::F64,
+        got: "expected f64",
+    },
+    #[cfg(feature = "serde")]
+    GapKind::Getter {
+        path: "a",
+        via: Via::SerdeF64,
+        got: "as f64",
+    },
+];
+
+/// The integer getter, and serde i64, reject a padded integer string or the
+/// fraction "1.5" at `a`.
+const STRING_INT: [GapKind; if cfg!(feature = "serde") { 2 } else { 1 }] = [
+    GapKind::Getter {
+        path: "a",
+        via: Via::I64,
+        got: "expected i64",
+    },
+    #[cfg(feature = "serde")]
+    GapKind::Getter {
+        path: "a",
+        via: Via::SerdeI64,
+        got: "as i64",
+    },
+];
+
+/// Both getters (and serde) reject a padded integer string at `a`.
+const PADDED_INT_AND_DOUBLE: &[GapKind] = &[
+    STRING_INT[0],
+    #[cfg(feature = "serde")]
+    STRING_INT[1],
+    PADDED_DOUBLE[0],
+    #[cfg(feature = "serde")]
+    PADDED_DOUBLE[1],
+];
 
 const fn no_error(id: &'static str) -> (&'static str, &'static [GapKind], &'static str) {
     (
@@ -168,9 +225,11 @@ const fn concat_not_kept(id: &'static str) -> (&'static str, &'static [GapKind],
 /// a listed kind and every listed kind observed. Any other failure (another
 /// kind, step or path, a malformed scenario) is counted, and so is a scenario
 /// that passes or no longer shows a listed failure, so the entry is updated or
-/// removed as the gap closes. Matched on the exact scenario id; an entry whose
-/// scenario is not on disk has no effect.
-const SCENARIO_KNOWN_GAPS: &[(&str, &[GapKind], &str)] = &[
+/// removed as the gap closes. Matched on the exact scenario id. An entry whose
+/// scenario is not on disk is not yet published (its xx.hocon PR is not
+/// merged): it is reported, is neither a pass nor a failure, and applies as an
+/// ordinary typed gap once the scenario is on disk.
+const SCENARIO_KNOWN_GAPS: &[GapEntry] = &[
     ("dr31", &[GapKind::JsonMismatch], XX139_KNOWN_GAP),
     ("dr32", &[GapKind::JsonMismatch], XX139_KNOWN_GAP),
     no_error("dr36"),
@@ -183,6 +242,13 @@ const SCENARIO_KNOWN_GAPS: &[(&str, &[GapKind], &str)] = &[
             GapKind::StillResolved,
             GapKind::Getter {
                 path: "p",
+                via: Via::I64,
+                got: "key not found",
+            },
+            #[cfg(feature = "serde")]
+            GapKind::Getter {
+                path: "p",
+                via: Via::SerdeI64,
                 got: "key not found",
             },
         ],
@@ -200,14 +266,20 @@ const SCENARIO_KNOWN_GAPS: &[(&str, &[GapKind], &str)] = &[
     no_error("dr52"),
     (
         "dr53",
-        &[GapKind::GetterNotNotResolved { path: "c.y.x" }],
+        &[GapKind::GetterNotNotResolved {
+            path: "c.y.x",
+            via: Via::String,
+        }],
         XX_WINDOW_KNOWN_GAP,
     ),
     (
         "dr54",
         &[
             GapKind::StillResolved,
-            GapKind::GetterNotNotResolved { path: "a" },
+            GapKind::GetterNotNotResolved {
+                path: "a",
+                via: Via::String,
+            },
         ],
         XX_WINDOW_KNOWN_GAP,
     ),
@@ -224,6 +296,11 @@ const SCENARIO_KNOWN_GAPS: &[(&str, &[GapKind], &str)] = &[
         }],
         XX_WINDOW_KNOWN_GAP,
     ),
+    ("dr63", PADDED_DOUBLE, XX171_PADDING),
+    ("dr64", PADDED_DOUBLE, XX171_PADDING),
+    ("dr65", PADDED_INT_AND_DOUBLE, XX171_PADDING),
+    ("dr66", PADDED_INT_AND_DOUBLE, XX171_PADDING),
+    ("dr72", &STRING_INT, XX171_FRACTION),
 ];
 
 /// Why a scenario did not pass. The typed variants are the ones a known gap
@@ -254,11 +331,14 @@ enum Failure {
     /// An `expectError: NotResolved` getter did not raise NotResolved.
     GetterNotNotResolved {
         path: String,
+        via: Via,
         got: String,
     },
-    /// A value or TypeError getter assertion at `path` failed.
+    /// A value or TypeError getter assertion at `path`, read with `via`,
+    /// failed.
     Getter {
         path: String,
+        via: Via,
         msg: String,
     },
     Other(String),
@@ -309,10 +389,12 @@ impl std::fmt::Display for Failure {
             Failure::StepError { step, msg } => {
                 write!(f, "unexpected error at step {}: {}", step, msg)
             }
-            Failure::GetterNotNotResolved { path, got } => write!(
+            Failure::GetterNotNotResolved { path, via, got } => write!(
                 f,
-                "getter {:?}: expected NotResolved error, got {}",
-                path, got
+                "getter {:?} ({}): expected NotResolved error, got {}",
+                path,
+                via.name(),
+                got
             ),
             Failure::Several(all) => {
                 for (i, one) in all.iter().enumerate() {
@@ -338,9 +420,11 @@ fn scenario_id(filename: &str) -> String {
     }
 }
 
-fn known_gap(id: &str) -> Option<(&'static [GapKind], &'static str)> {
-    SCENARIO_KNOWN_GAPS
-        .iter()
+/// A known-gap entry: (scenario id, the failures it shows, reason).
+type GapEntry = (&'static str, &'static [GapKind], &'static str);
+
+fn known_gap(gaps: &[GapEntry], id: &str) -> Option<(&'static [GapKind], &'static str)> {
+    gaps.iter()
         .find_map(|(gap_id, kinds, reason)| (*gap_id == id).then_some((*kinds, *reason)))
 }
 
@@ -354,6 +438,88 @@ fn skip_reason(id: &str) -> Option<&'static str> {
     })
 }
 
+/// The scenario ids of one corpus run, by outcome.
+#[derive(Debug, Default)]
+struct Tally {
+    passed: Vec<String>,
+    skipped: Vec<String>,
+    known_gaps: Vec<String>,
+    failed: Vec<String>,
+    /// Known-gap entries whose scenario is not on disk: not yet published
+    /// (an xx.hocon PR not merged yet). Neither a pass nor a failure; the
+    /// entry applies, as a typed gap, once the scenario is on disk.
+    unpublished: Vec<&'static str>,
+}
+
+/// Runs every scenario in `yaml_dir` (expected files in `expected_dir`)
+/// against the known gaps `gaps`.
+fn run_corpus(yaml_dir: &Path, expected_dir: &Path, gaps: &[GapEntry]) -> Tally {
+    let mut entries: Vec<_> = std::fs::read_dir(yaml_dir)
+        .expect("read_dir failed")
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().is_some_and(|x| x == "yaml"))
+        .collect();
+    entries.sort_by_key(|e| e.file_name());
+
+    let mut tally = Tally::default();
+    let mut on_disk = Vec::new();
+
+    for entry in &entries {
+        let path = entry.path();
+        let name = entry.file_name();
+        let filename = name.to_string_lossy();
+        let id = scenario_id(&filename);
+        on_disk.push(id.clone());
+
+        if let Some(reason) = skip_reason(&id) {
+            // A skipped scenario is still read: an unknown or malformed key
+            // fails it, as on a scenario that runs.
+            if let Err(failure) = load_scenario(&id, &path) {
+                eprintln!("FAIL {} (skipped): {}", id, failure);
+                tally.failed.push(id);
+                continue;
+            }
+            eprintln!("SKIP {}: {}", id, reason);
+            tally.skipped.push(id);
+            continue;
+        }
+
+        match (run_scenario(&id, &path, expected_dir), known_gap(gaps, &id)) {
+            (Ok(()), None) => tally.passed.push(id),
+            (Err(failure), Some((kinds, reason))) if gap_matches(kinds, &failure) => {
+                eprintln!("KNOWN GAP {} ({:?}): {}\n  {}", id, kinds, reason, failure);
+                tally.known_gaps.push(id);
+            }
+            (Ok(()), Some((_, reason))) => {
+                eprintln!(
+                    "FAIL {}: listed in SCENARIO_KNOWN_GAPS but passes — remove the entry ({})",
+                    id, reason
+                );
+                tally.failed.push(id);
+            }
+            (Err(failure), Some((kinds, _))) => {
+                eprintln!(
+                    "FAIL {}: {} (listed in SCENARIO_KNOWN_GAPS as {:?}, failed another way)",
+                    id, failure, kinds
+                );
+                tally.failed.push(id);
+            }
+            (Err(failure), None) => {
+                eprintln!("FAIL {}: {}", id, failure);
+                tally.failed.push(id);
+            }
+        }
+    }
+
+    for (gap_id, _, reason) in gaps {
+        if !on_disk.iter().any(|id| id == gap_id) {
+            eprintln!("NOT YET PUBLISHED {}: {}", gap_id, reason);
+            tally.unpublished.push(gap_id);
+        }
+    }
+    tally
+}
+
 #[test]
 fn deferred_resolution_fixtures() {
     let yaml_dir = Path::new(DR_YAML_DIR);
@@ -365,72 +531,43 @@ fn deferred_resolution_fixtures() {
         return;
     }
 
-    let mut entries: Vec<_> = std::fs::read_dir(yaml_dir)
-        .expect("read_dir failed")
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().extension().is_some_and(|x| x == "yaml"))
-        .collect();
-    entries.sort_by_key(|e| e.file_name());
-
-    let mut failures = 0usize;
-    let mut skipped = 0usize;
-    let mut passed = 0usize;
-    let mut known_gaps = 0usize;
-
-    for entry in &entries {
-        let path = entry.path();
-        let name = entry.file_name();
-        let filename = name.to_string_lossy();
-        let id = scenario_id(&filename);
-
-        if let Some(reason) = skip_reason(&id) {
-            eprintln!("SKIP {}: {}", id, reason);
-            skipped += 1;
-            continue;
-        }
-
-        match (run_scenario(&id, &path), known_gap(&id)) {
-            (Ok(()), None) => {
-                passed += 1;
-            }
-            (Err(failure), Some((kinds, reason))) if gap_matches(kinds, &failure) => {
-                eprintln!("KNOWN GAP {} ({:?}): {}\n  {}", id, kinds, reason, failure);
-                known_gaps += 1;
-            }
-            (Ok(()), Some((_, reason))) => {
-                eprintln!(
-                    "FAIL {}: listed in SCENARIO_KNOWN_GAPS but passes — remove the entry ({})",
-                    id, reason
-                );
-                failures += 1;
-            }
-            (Err(failure), Some((kinds, _))) => {
-                eprintln!(
-                    "FAIL {}: {} (listed in SCENARIO_KNOWN_GAPS as {:?}, failed another way)",
-                    id, failure, kinds
-                );
-                failures += 1;
-            }
-            (Err(failure), None) => {
-                eprintln!("FAIL {}: {}", id, failure);
-                failures += 1;
-            }
-        }
-    }
+    let tally = run_corpus(yaml_dir, Path::new(DR_EXPECTED_DIR), SCENARIO_KNOWN_GAPS);
 
     eprintln!(
-        "\nDeferred-resolution fixtures: {} passed, {} skipped, {} known gaps, {} failed",
-        passed, skipped, known_gaps, failures
+        "\nDeferred-resolution fixtures: {} passed, {} skipped, {} known gaps, \
+         {} not yet published, {} failed",
+        tally.passed.len(),
+        tally.skipped.len(),
+        tally.known_gaps.len(),
+        tally.unpublished.len(),
+        tally.failed.len()
     );
 
-    assert_eq!(failures, 0, "{} scenario(s) failed", failures);
+    assert!(
+        tally.failed.is_empty(),
+        "{} scenario(s) failed: {:?}",
+        tally.failed.len(),
+        tally.failed
+    );
 }
 
-fn run_scenario(id: &str, yaml_path: &Path) -> Result<(), Failure> {
+/// Reads a scenario. A key it does not know under `expect:` or in a getter
+/// assertion, or a malformed getter assertion, is a schema error (xx
+/// docs/fixture-conventions.md, "Unknown keys"): it fails the scenario, and
+/// no known gap matches it.
+fn load_scenario(id: &str, yaml_path: &Path) -> Result<Scenario, Failure> {
     let data = std::fs::read_to_string(yaml_path)
         .map_err(|e| format!("read {}: {}", yaml_path.display(), e))?;
     let sc: Scenario = serde_yaml::from_str(&data)
         .map_err(|e| format!("yaml parse {}: {}", yaml_path.display(), e))?;
+    for g in &sc.expect.getter {
+        getter_expectation(g).map_err(|msg| format!("[{}] getter {:?}: {}", id, g.path, msg))?;
+    }
+    Ok(sc)
+}
+
+fn run_scenario(id: &str, yaml_path: &Path, expected_dir: &Path) -> Result<(), Failure> {
+    let sc = load_scenario(id, yaml_path)?;
 
     // Build sources -> Config artefacts.
     let mut artefacts: HashMap<String, Config> = HashMap::new();
@@ -460,7 +597,14 @@ fn run_scenario(id: &str, yaml_path: &Path) -> Result<(), Failure> {
     }
 
     match sc.expect.outcome.as_str() {
-        "success" => validate_success(id, &sc.expect, &artefacts, &final_name, &step_errors),
+        "success" => validate_success(
+            id,
+            &sc.expect,
+            &artefacts,
+            &final_name,
+            &step_errors,
+            expected_dir,
+        ),
         "error" => validate_error(id, &sc.expect, &step_errors),
         other => Err(format!("unknown expect.outcome {:?}", other).into()),
     }
@@ -660,6 +804,7 @@ fn validate_success(
     artefacts: &HashMap<String, Config>,
     final_name: &str,
     step_errors: &[Option<String>],
+    expected_dir: &Path,
 ) -> Result<(), Failure> {
     for (i, e) in step_errors.iter().enumerate() {
         if let Some(msg) = e {
@@ -693,7 +838,7 @@ fn validate_success(
     if cfg.is_resolved() && expect.is_resolved != Some(false) {
         let actual_json = hocon::_render_json_for_test(cfg);
         // Try expected file first, then fall back to in-YAML hint.
-        let expected_path = find_expected_json(id)?;
+        let expected_path = find_expected_json(expected_dir, id)?;
         if let Some(path) = expected_path {
             let expected_raw =
                 std::fs::read_to_string(&path).map_err(|e| format!("read expected JSON: {}", e))?;
@@ -717,9 +862,7 @@ fn validate_success(
 
     // Getter assertions.
     for g in &expect.getter {
-        if let Err(failure) = run_getter_assert(id, cfg, g) {
-            failures.push(failure);
-        }
+        failures.extend(run_getter_assert(id, cfg, g));
     }
 
     match failures.len() {
@@ -808,112 +951,246 @@ fn category_matches_msg(category: &str, err_msg: &str) -> bool {
     }
 }
 
-fn run_getter_assert(
-    id: &str,
-    cfg: &Config,
-    g: &common::yaml_scenario::GetterAssert,
-) -> Result<(), Failure> {
-    if let Some(ref expect_error) = g.expect_error {
-        match expect_error.as_str() {
-            "NotResolved" => {
-                return match cfg.get_string(&g.path) {
-                    Err(e) if e.is_not_resolved() => Ok(()),
-                    other => Err(Failure::GetterNotNotResolved {
-                        path: g.path.clone(),
-                        got: format!("{:?}", other),
-                    }),
-                };
-            }
-            "TypeError" => {
-                // The string getter raises WrongType on a value of another
-                // type, resolved or not (Lightbend's
-                // ConfigException.WrongType): a type mismatch, not a missing
-                // key, a null or NotResolved (xx fixture-conventions, "Getter
-                // assertions").
-                return match cfg.get_string(&g.path) {
-                    Err(e) if is_type_error(cfg, &g.path, &e) => Ok(()),
-                    other => Err(Failure::Getter {
-                        path: g.path.clone(),
-                        msg: format!(
-                            "[{}] getter {:?}: expected TypeError (WrongType), got {:?}",
-                            id, g.path, other
-                        ),
-                    }),
-                };
-            }
-            other => {
-                return Err(format!(
-                    "[{}] getter {:?}: unknown expectError {:?}",
-                    id, g.path, other
-                )
-                .into());
-            }
+/// The getter a getter assertion reads with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Via {
+    /// `get_string` (Lightbend `getString`): `expectString`, and
+    /// `expectError` without `probe`.
+    String,
+    /// `get_i64` (Lightbend `getInt`): `expectInt`, `probe: int`.
+    I64,
+    /// `get_f64` (Lightbend `getDouble`): `expectDouble`, `probe: double`.
+    F64,
+    /// serde, `get_as::<i64>`: the typed decoding path, asserted with
+    /// `get_i64` (xx fixture-conventions, "Typed number getters").
+    #[cfg(feature = "serde")]
+    SerdeI64,
+    /// serde, `get_as::<f64>`, asserted with `get_f64`.
+    #[cfg(feature = "serde")]
+    SerdeF64,
+    /// `get_list` (Lightbend `getList`): `expectArray`.
+    List,
+    /// `get_config` (Lightbend `getConfig`): `expectObject`.
+    Config,
+}
+
+impl Via {
+    fn name(self) -> &'static str {
+        match self {
+            Via::String => "get_string",
+            Via::I64 => "get_i64",
+            Via::F64 => "get_f64",
+            #[cfg(feature = "serde")]
+            Via::SerdeI64 => "get_as::<i64>",
+            #[cfg(feature = "serde")]
+            Via::SerdeF64 => "get_as::<f64>",
+            Via::List => "get_list",
+            Via::Config => "get_config",
         }
     }
+}
 
-    check_getter_value(id, cfg, g).map_err(|msg| Failure::Getter {
-        path: g.path.clone(),
-        msg,
+/// The readers of an integer assertion: the integer getter and, with serde,
+/// the typed decoding path, which must give the same result.
+const INT_READERS: &[Via] = &[
+    Via::I64,
+    #[cfg(feature = "serde")]
+    Via::SerdeI64,
+];
+
+/// The readers of a double assertion, as [`INT_READERS`].
+const DOUBLE_READERS: &[Via] = &[
+    Via::F64,
+    #[cfg(feature = "serde")]
+    Via::SerdeF64,
+];
+
+/// A value one reader returned.
+#[derive(Debug, PartialEq)]
+enum Read {
+    Str(String),
+    Int(i64),
+    Double(f64),
+    Json(serde_json::Value),
+}
+
+fn read(cfg: &Config, path: &str, via: Via) -> Result<Read, hocon::ConfigError> {
+    Ok(match via {
+        Via::String => Read::Str(cfg.get_string(path)?),
+        Via::I64 => Read::Int(cfg.get_i64(path)?),
+        Via::F64 => Read::Double(cfg.get_f64(path)?),
+        #[cfg(feature = "serde")]
+        Via::SerdeI64 => Read::Int(cfg.get_as::<i64>(path)?),
+        #[cfg(feature = "serde")]
+        Via::SerdeF64 => Read::Double(cfg.get_as::<f64>(path)?),
+        Via::List => Read::Json(serde_json::Value::Array(
+            cfg.get_list(path)?.iter().map(value_to_json).collect(),
+        )),
+        Via::Config => {
+            let rendered = hocon::_render_json_for_test(&cfg.get_config(path)?);
+            Read::Json(serde_json::from_str(&rendered).unwrap_or(serde_json::Value::Null))
+        }
     })
 }
 
-/// The value assertions of a getter (`expectString`, `expectInt`,
-/// `expectBool`).
-fn check_getter_value(
-    id: &str,
-    cfg: &Config,
-    g: &common::yaml_scenario::GetterAssert,
-) -> Result<(), String> {
-    if let Some(ref expected) = g.expect_string {
-        let got = cfg
-            .get_string(&g.path)
-            .map_err(|e| format!("[{}] getter {:?}: {}", id, g.path, e))?;
-        if &got != expected {
-            return Err(format!(
-                "[{}] getter {:?}: got {:?}, want {:?}",
-                id, g.path, got, expected
-            ));
+/// A value as Lightbend's `unwrapped()` gives it in JSON: a number or a
+/// boolean is its lexeme read as JSON. A placeholder (not in a resolved
+/// list) renders as null.
+fn value_to_json(v: &HoconValue) -> serde_json::Value {
+    match v {
+        HoconValue::Object(map) => serde_json::Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), value_to_json(v)))
+                .collect(),
+        ),
+        HoconValue::Array(items) => {
+            serde_json::Value::Array(items.iter().map(value_to_json).collect())
         }
+        HoconValue::Scalar(sv) => match sv.value_type {
+            ScalarType::Null => serde_json::Value::Null,
+            ScalarType::String => serde_json::Value::String(sv.raw.clone()),
+            _ => serde_json::from_str(&sv.raw)
+                .unwrap_or_else(|_| serde_json::Value::String(sv.raw.clone())),
+        },
+        _ => serde_json::Value::Null,
     }
-    if let Some(expected_int) = g.expect_int {
-        let got = cfg
-            .get_i64(&g.path)
-            .map_err(|e| format!("[{}] getter {:?}: {}", id, g.path, e))?;
-        if got != expected_int {
-            return Err(format!(
-                "[{}] getter {:?}: got {}, want {}",
-                id, g.path, got, expected_int
-            ));
-        }
-    }
-    if let Some(expected_bool) = g.expect_bool {
-        let got = cfg
-            .get_bool(&g.path)
-            .map_err(|e| format!("[{}] getter {:?}: {}", id, g.path, e))?;
-        if got != expected_bool {
-            return Err(format!(
-                "[{}] getter {:?}: got {}, want {}",
-                id, g.path, got, expected_bool
-            ));
-        }
-    }
-    Ok(())
 }
 
-/// Whether a getter error at `path` is Lightbend's WrongType: a type mismatch
-/// (`expected <type>`), not a missing key or NotResolved, and not a null —
-/// rs.hocon reports a null as `expected <type>` too, where Lightbend raises
-/// ConfigException.Null.
+/// What a getter assertion wants from each of its readers.
+#[derive(Debug)]
+enum Want {
+    Value(Read),
+    NotResolved,
+    TypeError,
+}
+
+/// The expectation of a getter assertion and the readers that must meet it.
+/// A malformed assertion (not exactly one `expect…` key, a `probe` off an
+/// `expectError` or not `int` / `double`, an unknown `expectError`) is a
+/// schema error, as Lightbend's runner treats it.
+fn getter_expectation(g: &GetterAssert) -> Result<(Want, &'static [Via]), String> {
+    let present: Vec<&str> = [
+        ("expectInt", g.expect_int.is_some()),
+        ("expectDouble", g.expect_double.is_some()),
+        ("expectString", g.expect_string.is_some()),
+        ("expectArray", g.expect_array.is_some()),
+        ("expectObject", g.expect_object.is_some()),
+        ("expectError", g.expect_error.is_some()),
+    ]
+    .iter()
+    .filter_map(|(k, set)| set.then_some(*k))
+    .collect();
+    if present.len() != 1 {
+        return Err(format!(
+            "must set exactly one expect… key, got {:?}",
+            present
+        ));
+    }
+    if g.probe.is_some() && g.expect_error.is_none() {
+        return Err("'probe' applies only to expectError".to_owned());
+    }
+    if let Some(v) = g.expect_int {
+        return Ok((Want::Value(Read::Int(v)), INT_READERS));
+    }
+    if let Some(v) = g.expect_double {
+        return Ok((Want::Value(Read::Double(v)), DOUBLE_READERS));
+    }
+    if let Some(ref v) = g.expect_string {
+        return Ok((Want::Value(Read::Str(v.clone())), &[Via::String]));
+    }
+    if let Some(ref v) = g.expect_array {
+        return Ok((Want::Value(Read::Json(yaml_to_json(v))), &[Via::List]));
+    }
+    if let Some(ref v) = g.expect_object {
+        return Ok((Want::Value(Read::Json(yaml_to_json(v))), &[Via::Config]));
+    }
+    let want = match g.expect_error.as_deref() {
+        Some("NotResolved") => Want::NotResolved,
+        Some("TypeError") => Want::TypeError,
+        other => return Err(format!("unknown expectError {:?}", other)),
+    };
+    let readers: &'static [Via] = match g.probe.as_deref() {
+        None => &[Via::String],
+        Some("int") => INT_READERS,
+        Some("double") => DOUBLE_READERS,
+        Some(other) => return Err(format!("'probe' must be int or double, got {:?}", other)),
+    };
+    Ok((want, readers))
+}
+
+/// Runs one getter assertion with each of its readers; every reader that
+/// does not meet it is one failure.
+fn run_getter_assert(id: &str, cfg: &Config, g: &GetterAssert) -> Vec<Failure> {
+    let (want, readers) = match getter_expectation(g) {
+        Ok(x) => x,
+        Err(msg) => {
+            return vec![Failure::Other(format!(
+                "[{}] getter {:?}: {}",
+                id, g.path, msg
+            ))]
+        }
+    };
+    readers
+        .iter()
+        .filter_map(|&via| check_reader(id, cfg, &g.path, via, &want).err())
+        .collect()
+}
+
+fn check_reader(id: &str, cfg: &Config, path: &str, via: Via, want: &Want) -> Result<(), Failure> {
+    let got = read(cfg, path, via);
+    let shown = || match &got {
+        Ok(v) => format!("{:?}", v),
+        Err(e) => format!("error: {}", e),
+    };
+    let ok = match (want, &got) {
+        (Want::Value(w), Ok(v)) => v == w,
+        (Want::Value(_), Err(_)) => false,
+        (Want::NotResolved, Err(e)) => e.is_not_resolved(),
+        (Want::TypeError, Err(e)) => is_type_error(cfg, path, e),
+        (Want::NotResolved | Want::TypeError, Ok(_)) => false,
+    };
+    if ok {
+        return Ok(());
+    }
+    if let Want::NotResolved = want {
+        return Err(Failure::GetterNotNotResolved {
+            path: path.to_owned(),
+            via,
+            got: shown(),
+        });
+    }
+    let wanted = match want {
+        Want::Value(w) => format!("{:?}", w),
+        _ => "TypeError (WrongType)".to_owned(),
+    };
+    Err(Failure::Getter {
+        path: path.to_owned(),
+        via,
+        msg: format!(
+            "[{}] getter {:?} ({}): got {}, want {}",
+            id,
+            path,
+            via.name(),
+            shown(),
+            wanted
+        ),
+    })
+}
+
+/// Whether a getter error at `path` is Lightbend's WrongType: the value is
+/// there but the getter rejects its type. Not a missing key, not NotResolved,
+/// and not a null — rs.hocon rejects a null as a type mismatch too, where
+/// Lightbend raises ConfigException.Null.
 fn is_type_error(cfg: &Config, path: &str, e: &hocon::ConfigError) -> bool {
+    let value = cfg.get(path);
     let is_null = matches!(
-        cfg.get(path),
+        value,
         Some(HoconValue::Scalar(sv)) if sv.value_type == ScalarType::Null
     );
-    !is_null && !e.is_not_resolved() && e.message.starts_with("expected ")
+    value.is_some() && !is_null && !e.is_not_resolved()
 }
 
-fn find_expected_json(id: &str) -> Result<Option<PathBuf>, String> {
-    let dir = Path::new(DR_EXPECTED_DIR);
+fn find_expected_json(dir: &Path, id: &str) -> Result<Option<PathBuf>, String> {
     if !dir.exists() {
         return Ok(None);
     }
@@ -991,15 +1268,37 @@ fn known_gap_kind_matches_only_its_failure() {
         step: 0,
         msg: SAME_KIND_CONCAT.into()
     }));
-    let getter = GapKind::GetterNotNotResolved { path: "c.y.x" };
+    let getter = GapKind::GetterNotNotResolved {
+        path: "c.y.x",
+        via: Via::String,
+    };
     assert!(getter.matches(&Failure::GetterNotNotResolved {
         path: "c.y.x".into(),
+        via: Via::String,
         got: String::new()
     }));
     assert!(!getter.matches(&Failure::GetterNotNotResolved {
         path: "a".into(),
+        via: Via::String,
         got: String::new()
     }));
+    assert!(!getter.matches(&Failure::GetterNotNotResolved {
+        path: "c.y.x".into(),
+        via: Via::I64,
+        got: String::new()
+    }));
+    let double = GapKind::Getter {
+        path: "a",
+        via: Via::F64,
+        got: "expected f64",
+    };
+    let double_failure = |via| Failure::Getter {
+        path: "a".into(),
+        via,
+        msg: "got error: ConfigError: expected f64 (path: a)".into(),
+    };
+    assert!(double.matches(&double_failure(Via::F64)));
+    assert!(!double.matches(&double_failure(Via::I64)));
     assert!(!GapKind::JsonMismatch.matches(&Failure::Other("JSON mismatch".into())));
 }
 
@@ -1013,12 +1312,14 @@ fn known_gap_needs_exactly_its_failures() {
     };
     let getter = || Failure::Getter {
         path: "p".into(),
+        via: Via::I64,
         msg: "key not found".into(),
     };
     let kinds = [
         GapKind::StillResolved,
         GapKind::Getter {
             path: "p",
+            via: Via::I64,
             got: "key not found",
         },
     ];
@@ -1054,14 +1355,12 @@ fn getter_type_error_assertion() {
     )
     .expect("resolve");
     let probe = |path: &str, kind: &str| {
-        let g = common::yaml_scenario::GetterAssert {
+        let g = GetterAssert {
             path: path.to_owned(),
-            expect_string: None,
-            expect_int: None,
-            expect_bool: None,
             expect_error: Some(kind.to_owned()),
+            ..GetterAssert::default()
         };
-        run_getter_assert("unit", &cfg, &g).is_ok()
+        run_getter_assert("unit", &cfg, &g).is_empty()
     };
     assert!(probe("obj", "TypeError"));
     assert!(probe("list", "TypeError"));
@@ -1072,4 +1371,261 @@ fn getter_type_error_assertion() {
     assert!(probe("u", "NotResolved"));
     assert!(!probe("obj", "NotResolved"));
     assert!(!probe("obj", "Weird"));
+}
+
+fn resolved(text: &str) -> Config {
+    hocon::parse_string_with_options(
+        text,
+        ParseOptions::defaults().with_resolve_substitutions(false),
+    )
+    .expect("parse")
+    .resolve(ResolveOptions::defaults().with_use_system_environment(false))
+    .expect("resolve")
+}
+
+/// The vias of the failures one getter assertion shows.
+fn failing_vias(cfg: &Config, g: &GetterAssert) -> Vec<Via> {
+    run_getter_assert("unit", cfg, g)
+        .iter()
+        .map(|f| match f {
+            Failure::Getter { via, .. } | Failure::GetterNotNotResolved { via, .. } => *via,
+            other => panic!("not a getter failure: {}", other),
+        })
+        .collect()
+}
+
+/// `expectInt` / `expectDouble` read with the integer / double getter, and
+/// with serde too, each reader failing on its own; `probe` moves an
+/// `expectError` onto those readers.
+#[test]
+fn typed_number_getter_assertions() {
+    let cfg = resolved("i = 2\nd = \"1.5\"\nobj { x = 1 }\nu = \"1_000\"\n");
+    let int = |path: &str, v: i64| GetterAssert {
+        path: path.to_owned(),
+        expect_int: Some(v),
+        ..GetterAssert::default()
+    };
+    let double = |path: &str, v: f64| GetterAssert {
+        path: path.to_owned(),
+        expect_double: Some(v),
+        ..GetterAssert::default()
+    };
+    let probe = |path: &str, probe: &str| GetterAssert {
+        path: path.to_owned(),
+        probe: Some(probe.to_owned()),
+        expect_error: Some("TypeError".to_owned()),
+        ..GetterAssert::default()
+    };
+    assert_eq!(failing_vias(&cfg, &int("i", 2)), []);
+    assert_eq!(failing_vias(&cfg, &int("i", 3)), INT_READERS);
+    assert_eq!(failing_vias(&cfg, &double("i", 2.0)), []);
+    assert_eq!(failing_vias(&cfg, &double("d", 1.5)), []);
+    assert_eq!(failing_vias(&cfg, &double("d", 2.5)), DOUBLE_READERS);
+    assert_eq!(failing_vias(&cfg, &probe("u", "int")), []);
+    assert_eq!(failing_vias(&cfg, &probe("u", "double")), []);
+    assert_eq!(failing_vias(&cfg, &probe("obj", "int")), []);
+    assert_eq!(failing_vias(&cfg, &probe("i", "int")), INT_READERS);
+    assert_eq!(failing_vias(&cfg, &probe("i", "double")), DOUBLE_READERS);
+    assert_eq!(failing_vias(&cfg, &probe("missing", "int")), INT_READERS);
+}
+
+/// `expectArray` and `expectObject` compare the value there, unwrapped, with
+/// the YAML value: a different element, element type or member fails.
+#[test]
+fn array_and_object_getter_assertions() {
+    let cfg = resolved("list = [1, 2.5, \"3\", null, [true]]\nobj { x = 1, y { z = [a] } }\n");
+    let yaml = |text: &str| serde_yaml::from_str::<serde_yaml::Value>(text).unwrap();
+    let array = |path: &str, v: &str| GetterAssert {
+        path: path.to_owned(),
+        expect_array: Some(yaml(v)),
+        ..GetterAssert::default()
+    };
+    let object = |path: &str, v: &str| GetterAssert {
+        path: path.to_owned(),
+        expect_object: Some(yaml(v)),
+        ..GetterAssert::default()
+    };
+    assert_eq!(
+        failing_vias(&cfg, &array("list", "[1, 2.5, \"3\", null, [true]]")),
+        []
+    );
+    assert_eq!(
+        failing_vias(&cfg, &array("list", "[1, 2.5, 3, null, [true]]")),
+        [Via::List]
+    );
+    assert_eq!(failing_vias(&cfg, &array("list", "[1, 2.5]")), [Via::List]);
+    assert_eq!(failing_vias(&cfg, &array("obj", "[1]")), [Via::List]);
+    assert_eq!(
+        failing_vias(&cfg, &object("obj", "{x: 1, y: {z: [a]}}")),
+        []
+    );
+    assert_eq!(
+        failing_vias(&cfg, &object("obj", "{x: 1, y: {z: [b]}}")),
+        [Via::Config]
+    );
+    assert_eq!(failing_vias(&cfg, &object("list", "{x: 1}")), [Via::Config]);
+}
+
+/// A getter assertion that does not set exactly one `expect…` key, or sets
+/// `probe` off an `expectError` or to another getter, is a schema error that
+/// no known gap can match.
+#[test]
+fn malformed_getter_assertion_is_a_schema_error() {
+    let cfg = resolved("a = 1\n");
+    let malformed = [
+        GetterAssert {
+            path: "a".into(),
+            ..GetterAssert::default()
+        },
+        GetterAssert {
+            path: "a".into(),
+            expect_int: Some(1),
+            expect_double: Some(1.0),
+            ..GetterAssert::default()
+        },
+        GetterAssert {
+            path: "a".into(),
+            probe: Some("int".into()),
+            expect_int: Some(1),
+            ..GetterAssert::default()
+        },
+        GetterAssert {
+            path: "a".into(),
+            probe: Some("float".into()),
+            expect_error: Some("TypeError".into()),
+            ..GetterAssert::default()
+        },
+    ];
+    for g in &malformed {
+        let failures = run_getter_assert("unit", &cfg, g);
+        assert!(
+            matches!(failures.as_slice(), [Failure::Other(_)]),
+            "{:?}: {:?}",
+            g,
+            failures
+        );
+    }
+}
+
+/// The scenario dr63 of o3co/xx.hocon#172, a listed gap: rs.hocon's double
+/// getter (and serde f64) reject the padded string "1.0 ".
+const DR63: &str = r#"description: The string "1.0 " read with the integer and the double getter.
+sources:
+  receiver:
+    parseString: |
+      a = "1.0 "
+build:
+  - { op: take, source: receiver, as: r0 }
+  - { op: resolve, this: r0, allowUnresolved: false, useSystemEnvironment: false, as: result }
+expect:
+  outcome: success
+  isResolved: true
+  getter:
+    - { path: "a", expectInt: 1 }
+    - { path: "a", expectDouble: 1.0 }
+"#;
+
+/// A fresh, empty scenario directory (and expected directory) under the
+/// cargo target tmpdir.
+fn corpus_dir(name: &str) -> (PathBuf, PathBuf) {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "dr-corpus-{}-{}",
+        name,
+        if cfg!(feature = "serde") {
+            "serde"
+        } else {
+            "plain"
+        }
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let (yaml, expected) = (root.join("yaml"), root.join("expected"));
+    std::fs::create_dir_all(&yaml).unwrap();
+    std::fs::create_dir_all(&expected).unwrap();
+    (yaml, expected)
+}
+
+/// An unknown getter key or `expect:` key fails the run, also on a scenario
+/// that is a listed known gap: the key is not skipped. The mutation of each
+/// is checked against the unmutated scenario, which is the known gap.
+#[test]
+fn unknown_keys_fail_the_run() {
+    let unmutated = {
+        let (yaml, expected) = corpus_dir("unmutated");
+        std::fs::write(yaml.join("dr63-number-string-trailing-space.yaml"), DR63).unwrap();
+        run_corpus(&yaml, &expected, SCENARIO_KNOWN_GAPS)
+    };
+    assert_eq!(unmutated.known_gaps, ["dr63"]);
+    assert!(unmutated.failed.is_empty());
+
+    let mutations = [
+        (
+            "getter",
+            DR63.replace("expectInt: 1 }", "expectInt: 1, expectFloat: 1.0 }"),
+        ),
+        (
+            "getter-bool",
+            DR63.replace("expectInt: 1 }", "expectBool: true }"),
+        ),
+        (
+            "expect",
+            DR63.replace(
+                "  isResolved: true\n",
+                "  isResolved: true\n  expectJson: x\n",
+            ),
+        ),
+    ];
+    for (name, text) in &mutations {
+        assert_ne!(text, DR63, "mutation {} did not apply", name);
+        let (yaml, expected) = corpus_dir(name);
+        std::fs::write(yaml.join("dr63-number-string-trailing-space.yaml"), text).unwrap();
+        let tally = run_corpus(&yaml, &expected, SCENARIO_KNOWN_GAPS);
+        assert_eq!(tally.failed, ["dr63"], "mutation {}", name);
+        assert!(tally.known_gaps.is_empty(), "mutation {}", name);
+    }
+
+    // A scenario the runner skips (dr17) is read all the same: unmutated it
+    // is skipped, mutated it fails.
+    let (yaml, expected) = corpus_dir("skipped");
+    std::fs::write(yaml.join("dr17-skipped.yaml"), DR63).unwrap();
+    assert_eq!(
+        run_corpus(&yaml, &expected, SCENARIO_KNOWN_GAPS).skipped,
+        ["dr17"]
+    );
+    std::fs::write(yaml.join("dr17-skipped.yaml"), &mutations[0].1).unwrap();
+    let skipped = run_corpus(&yaml, &expected, SCENARIO_KNOWN_GAPS);
+    assert_eq!(skipped.failed, ["dr17"]);
+    assert!(skipped.skipped.is_empty());
+}
+
+/// A known gap whose scenario is not on disk yet (the xx.hocon PR is not
+/// merged) is "not yet published": neither a pass nor a failure, and the
+/// "listed gap passes" check does not fire. Once the scenario is on disk the
+/// same entry is an ordinary typed gap: it holds when the scenario fails its
+/// listed way, and fails the run when the scenario passes.
+#[test]
+fn absent_known_gap_is_unpublished_until_on_disk() {
+    let (yaml, expected) = corpus_dir("absent");
+    let absent = run_corpus(&yaml, &expected, SCENARIO_KNOWN_GAPS);
+    assert!(absent.failed.is_empty());
+    assert!(absent.known_gaps.is_empty());
+    assert_eq!(absent.unpublished.len(), SCENARIO_KNOWN_GAPS.len());
+    assert!(absent.unpublished.contains(&"dr63"));
+
+    std::fs::write(yaml.join("dr63-number-string-trailing-space.yaml"), DR63).unwrap();
+    let present = run_corpus(&yaml, &expected, SCENARIO_KNOWN_GAPS);
+    assert_eq!(present.known_gaps, ["dr63"]);
+    assert!(present.failed.is_empty());
+    assert!(!present.unpublished.contains(&"dr63"));
+    assert_eq!(present.unpublished.len(), SCENARIO_KNOWN_GAPS.len() - 1);
+
+    // The scenario on disk passes (here, without the padding): the listed
+    // gap fails the run.
+    std::fs::write(
+        yaml.join("dr63-number-string-trailing-space.yaml"),
+        DR63.replace("a = \"1.0 \"", "a = \"1.0\""),
+    )
+    .unwrap();
+    let passing = run_corpus(&yaml, &expected, SCENARIO_KNOWN_GAPS);
+    assert_eq!(passing.failed, ["dr63"]);
+    assert!(passing.known_gaps.is_empty());
 }

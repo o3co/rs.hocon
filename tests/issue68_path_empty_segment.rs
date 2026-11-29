@@ -23,7 +23,7 @@
 //! Pinning fixtures: `testdata/hocon/path-empty-segment/pe01–pe08` and
 //! `testdata/hocon/unquoted-forbidden/uf01–uf04` (run `make testdata`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 // ── S11.7: empty path segments in key position ───────────────────────────────
 
@@ -177,13 +177,52 @@ fn expected_dir(group: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/testdata/expected/{}", group))
 }
 
-/// Every fixture in `group` must error iff it carries an `.error` sidecar and
-/// succeed iff it carries a `-expected.json` sidecar. If the fixtures are
-/// missing, panic with guidance to run `make testdata`.
-fn assert_fixture_group_parity(group: &str) {
-    let dir = fixture_dir(group);
-    let expected = expected_dir(group);
-    let mut stems: Vec<String> = std::fs::read_dir(&dir)
+/// How a fixture fares against its sidecar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    /// Rejected with an `.error` sidecar, or parsed with a `-expected.json`.
+    Pass,
+    /// Carries an `.error` sidecar, but parses.
+    Accepted,
+    /// Carries a `-expected.json` sidecar, but is rejected.
+    Rejected,
+}
+
+/// A known gap: (fixture id, the one outcome it shows, reason). It holds only
+/// while the fixture shows exactly that outcome: a fixture that passes, or
+/// fails another way, fails the run. An entry whose fixture is not on disk is
+/// not yet published (its xx.hocon PR is not merged): neither a pass nor a
+/// failure, and an ordinary typed gap once the fixture is on disk.
+type Gap = (&'static str, Outcome, &'static str);
+
+const XX170_PENDING: &str = "rs.hocon#212: pending rs window port (xx.hocon#170)";
+
+/// S8.1 `:` and `=` inside an unquoted value (`a = x:y`): Lightbend rejects
+/// them, rs.hocon still reads them as part of the value.
+const UNQUOTED_FORBIDDEN_KNOWN_GAPS: &[Gap] = &[
+    ("uf05", Outcome::Accepted, XX170_PENDING),
+    ("uf06", Outcome::Accepted, XX170_PENDING),
+    ("uf07", Outcome::Accepted, XX170_PENDING),
+    ("uf08", Outcome::Accepted, XX170_PENDING),
+    ("uf09", Outcome::Accepted, XX170_PENDING),
+    ("uf10", Outcome::Accepted, XX170_PENDING),
+    ("uf11", Outcome::Accepted, XX170_PENDING),
+];
+
+/// The fixture ids of one group, by result.
+#[derive(Debug, Default)]
+struct Tally {
+    passed: Vec<String>,
+    known_gaps: Vec<String>,
+    failed: Vec<String>,
+    unpublished: Vec<&'static str>,
+}
+
+/// Checks every fixture in `dir` against its sidecar in `expected`: it must
+/// error iff it carries an `.error` sidecar and succeed iff it carries a
+/// `-expected.json` sidecar, unless it is one of `gaps`.
+fn check_group(dir: &Path, expected: &Path, gaps: &[Gap]) -> Tally {
+    let mut stems: Vec<String> = std::fs::read_dir(dir)
         .unwrap_or_else(|e| panic!("{} missing ({}); run `make testdata`", dir.display(), e))
         .filter_map(|e| {
             let p = e.ok()?.path();
@@ -191,40 +230,145 @@ fn assert_fixture_group_parity(group: &str) {
         })
         .collect();
     stems.sort();
-    assert!(!stems.is_empty(), "no fixtures in {}", dir.display());
 
+    let mut tally = Tally::default();
+    let mut on_disk = Vec::new();
     for stem in stems {
-        let path = dir.join(format!("{}.conf", stem));
+        let id = stem.split('-').next().unwrap_or(&stem).to_owned();
+        on_disk.push(id.clone());
         let must_error = expected.join(format!("{}.error", stem)).exists();
         let must_succeed = expected.join(format!("{}-expected.json", stem)).exists();
-        assert!(
-            must_error ^ must_succeed,
-            "{}: expected exactly one sidecar (.error xor -expected.json)",
-            stem
-        );
-        let result = hocon::parse_file(&path);
-        if must_error {
-            assert!(
-                result.is_err(),
-                "{}: must be rejected (has .error sidecar), got {:?}",
-                stem,
-                result.map(|c| c.keys().into_iter().map(str::to_string).collect::<Vec<_>>())
+        if must_error == must_succeed {
+            eprintln!(
+                "FAIL {}: expected exactly one sidecar (.error xor -expected.json)",
+                stem
             );
-        } else if let Err(e) = result {
-            panic!(
-                "{}: must parse (has -expected.json sidecar), got {}",
-                stem, e
-            );
+            tally.failed.push(id);
+            continue;
+        }
+        let result = hocon::parse_file(dir.join(format!("{}.conf", stem)));
+        let outcome = match (must_error, &result) {
+            (true, Ok(_)) => Outcome::Accepted,
+            (false, Err(_)) => Outcome::Rejected,
+            _ => Outcome::Pass,
+        };
+        let gap = gaps.iter().find(|(gap_id, _, _)| *gap_id == id);
+        match (outcome, gap) {
+            (Outcome::Pass, None) => tally.passed.push(id),
+            (got, Some((_, want, reason))) if got == *want => {
+                eprintln!("KNOWN GAP {} ({:?}): {}", stem, want, reason);
+                tally.known_gaps.push(id);
+            }
+            (Outcome::Pass, Some((_, _, reason))) => {
+                eprintln!(
+                    "FAIL {}: listed as a known gap but passes — remove the entry ({})",
+                    stem, reason
+                );
+                tally.failed.push(id);
+            }
+            (got, listed) => {
+                eprintln!(
+                    "FAIL {}: {:?} (listed as {:?}); parse result: {:?}",
+                    stem,
+                    got,
+                    listed.map(|(_, want, _)| want),
+                    result.map(|c| c.keys().into_iter().map(str::to_string).collect::<Vec<_>>())
+                );
+                tally.failed.push(id);
+            }
         }
     }
+
+    for (gap_id, _, reason) in gaps {
+        if !on_disk.iter().any(|id| id == gap_id) {
+            eprintln!("NOT YET PUBLISHED {}: {}", gap_id, reason);
+            tally.unpublished.push(gap_id);
+        }
+    }
+    tally
+}
+
+/// Every fixture in `group` passes or is one of `gaps`. If the fixtures are
+/// missing, panic with guidance to run `make testdata`.
+fn assert_fixture_group_parity(group: &str, gaps: &[Gap]) {
+    let tally = check_group(&fixture_dir(group), &expected_dir(group), gaps);
+    assert!(
+        !tally.passed.is_empty() || !tally.known_gaps.is_empty() || !tally.failed.is_empty(),
+        "no fixtures in {}",
+        fixture_dir(group).display()
+    );
+    assert!(
+        tally.failed.is_empty(),
+        "{}: {} fixture(s) failed: {:?}",
+        group,
+        tally.failed.len(),
+        tally.failed
+    );
 }
 
 #[test]
 fn issue68_path_empty_segment_fixtures() {
-    assert_fixture_group_parity("path-empty-segment");
+    assert_fixture_group_parity("path-empty-segment", &[]);
 }
 
 #[test]
 fn issue68_unquoted_forbidden_fixtures() {
-    assert_fixture_group_parity("unquoted-forbidden");
+    assert_fixture_group_parity("unquoted-forbidden", UNQUOTED_FORBIDDEN_KNOWN_GAPS);
+}
+
+/// A fresh, empty fixture directory and expected directory.
+fn group_dirs(name: &str) -> (PathBuf, PathBuf) {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("uf-group-{}", name));
+    let _ = std::fs::remove_dir_all(&root);
+    let (dir, expected) = (root.join("conf"), root.join("expected"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&expected).unwrap();
+    (dir, expected)
+}
+
+/// uf05 of o3co/xx.hocon#170 with its `.error` sidecar, its text `conf`.
+fn write_uf05(dir: &Path, expected: &Path, conf: &str) {
+    std::fs::write(dir.join("uf05-colon-in-value.conf"), conf).unwrap();
+    std::fs::write(
+        expected.join("uf05-colon-in-value.error"),
+        "Exception class: com.typesafe.config.ConfigException$Parse\n",
+    )
+    .unwrap();
+}
+
+/// A known gap whose fixture is not on disk is not yet published: no failure,
+/// and the "listed gap passes" check does not fire. With the fixture on disk
+/// the entry is an ordinary typed gap: it holds while rs.hocon accepts uf05,
+/// and fails the run when uf05 is rejected (the gap closed) or fails another
+/// way.
+#[test]
+fn absent_known_gap_is_unpublished_until_on_disk() {
+    let (dir, expected) = group_dirs("two-state");
+    let absent = check_group(&dir, &expected, UNQUOTED_FORBIDDEN_KNOWN_GAPS);
+    assert!(absent.failed.is_empty());
+    assert!(absent.known_gaps.is_empty());
+    assert_eq!(
+        absent.unpublished,
+        ["uf05", "uf06", "uf07", "uf08", "uf09", "uf10", "uf11"]
+    );
+
+    write_uf05(&dir, &expected, "a = x:y\n");
+    let present = check_group(&dir, &expected, UNQUOTED_FORBIDDEN_KNOWN_GAPS);
+    assert_eq!(present.known_gaps, ["uf05"]);
+    assert!(present.failed.is_empty());
+    assert!(!present.unpublished.contains(&"uf05"));
+
+    // The gap closes: rs.hocon rejects uf05. The listed gap fails the run.
+    write_uf05(&dir, &expected, "a = x`y\n");
+    let closed = check_group(&dir, &expected, UNQUOTED_FORBIDDEN_KNOWN_GAPS);
+    assert_eq!(closed.failed, ["uf05"]);
+    assert!(closed.known_gaps.is_empty());
+
+    // Another failure: uf05 with a -expected.json sidecar that rs.hocon
+    // rejects is not the listed gap.
+    std::fs::remove_file(expected.join("uf05-colon-in-value.error")).unwrap();
+    std::fs::write(expected.join("uf05-colon-in-value-expected.json"), "{}").unwrap();
+    let other = check_group(&dir, &expected, UNQUOTED_FORBIDDEN_KNOWN_GAPS);
+    assert_eq!(other.failed, ["uf05"]);
+    assert!(other.known_gaps.is_empty());
 }
