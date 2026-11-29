@@ -129,7 +129,9 @@ fn yaml_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>,
 }
 
 /// An `expectDouble` written as a YAML float (`1.0`, not `1`), as
-/// Lightbend's runner requires.
+/// Lightbend's runner requires. (serde_yaml reads `1e3` as the float 1000.0
+/// and accepts it; SnakeYAML reads it as a string, which Lightbend's runner
+/// rejects.)
 fn yaml_float<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
     let v = serde_yaml::Value::deserialize(d)?;
     match v.as_f64() {
