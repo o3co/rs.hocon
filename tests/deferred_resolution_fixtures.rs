@@ -688,8 +688,8 @@ fn validate_success(
     }
 
     // JSON comparison vs Lightbend ground truth. Skipped for a scenario that
-    // wants the config unresolved: its expected file is Lightbend's raw
-    // render, not JSON.
+    // wants the config unresolved: it has no expected JSON (its Lightbend
+    // render is a .txt), and the isResolved failure above already reports it.
     if cfg.is_resolved() && expect.is_resolved != Some(false) {
         let actual_json = hocon::_render_json_for_test(cfg);
         // Try expected file first, then fall back to in-YAML hint.
