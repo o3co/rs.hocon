@@ -1,4 +1,4 @@
-use crate::lexer::Segment;
+use crate::lexer::{is_hocon_whitespace, Segment};
 use crate::value::HoconValue;
 use indexmap::IndexMap;
 
@@ -282,9 +282,7 @@ where
                 || s.contains('.')
                 || s.contains('"')
                 || s.contains('\\')
-                || s != s.trim()
-                || s.contains(' ')
-                || s.contains('\t')
+                || s.contains(is_hocon_whitespace)
                 || s.contains('[')
                 || s.contains(']')
             {

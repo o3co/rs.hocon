@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **BREAKING (xx.hocon#168): U+0085 (NEL) is no longer treated as
+  whitespace, matching Lightbend; previously a trailing NEL on an unquoted
+  value was trimmed.** HOCON whitespace is exactly Lightbend's 29 code points,
+  and NEL is not one of them: it is an ordinary character of an unquoted run.
+  The lexer trimmed an unquoted run with `str::trim_end`, which also drops
+  NEL. Now `a = x<NEL>` is `"x<NEL>"` (was `"x"`), the key `a<NEL> = 1` is
+  `a<NEL>` (was `a`), `[<NEL>]` is `["<NEL>"]` (was `[""]`), `1<NEL>` is the
+  string `"1<NEL>"` (was the number 1), and `${a}<NEL>${a}` is `"1<NEL>1"`
+  (was `"11"`). The same change applies to a whole-number float string read as
+  an integer. `get_i64`, `HoconValue::as_i64` and the serde integer path
+  trimmed it with `str::trim` and no longer do. `"1.0<NEL>"`, `"1.0<NBSP>"`,
+  `"1.0 "`, and the same with any other whitespace around the number, are
+  WrongType (`expected i64`, was 1), as in Lightbend and go, ts and py.
+  `"1.0"` is still 1. Workaround: remove the stray NEL, and write a number
+  string without surrounding whitespace.
+- **`tokenize` now quotes a substitution path segment that contains HOCON
+  whitespace.** Before, it quoted a segment only for a space or a tab, or for
+  whitespace at either end as `str::trim` defines it. So `${"a<NBSP>b"}` and
+  `${"<BOM>a"}` came out unquoted in the token's `value`, and `${"a<NEL>"}`
+  came out quoted. Parsing is unaffected: the parser reads the path segments,
+  not this text.
 - **BREAKING (extra-spec E8, xx.hocon#140): an unquoted run that starts with
   `-.` is text again, not a number**, as in Lightbend 1.4.10
   (lightbend/config#861) — the same as a run that starts with `.`. Lightbend

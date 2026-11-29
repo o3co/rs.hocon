@@ -160,10 +160,11 @@ pub(crate) fn whole_float_to_i64(raw: &str) -> Option<i64> {
     if !raw.contains(['.', 'e', 'E']) {
         return None;
     }
-    let s = raw.trim();
-    let (neg, body) = match s.strip_prefix('-') {
+    // No trim: like the direct `parse::<i64>()` before it, a lexeme with
+    // surrounding whitespace is not a number (WrongType), as in Lightbend.
+    let (neg, body) = match raw.strip_prefix('-') {
         Some(rest) => (true, rest),
-        None => (false, s.strip_prefix('+').unwrap_or(s)),
+        None => (false, raw.strip_prefix('+').unwrap_or(raw)),
     };
     // Mantissa and base-10 exponent (default 0).
     let (mantissa, exp) = match body.split_once(['e', 'E']) {
