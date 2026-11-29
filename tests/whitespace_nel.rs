@@ -48,12 +48,21 @@ fn nel_between_substitutions_is_kept() {
     assert_eq!(cfg.get_string("b").unwrap(), format!("1{NEL}1"));
 }
 
-/// A whole-number float string is an i64 only without surrounding whitespace,
-/// like a plain integer string: `"1.0<NEL>"`, `"1.0<NBSP>"` and `"1.0<U+2028>"`
-/// are WrongType (`expected i64`), as in Lightbend and the other impls.
+/// A whole-number float string read as an i64 is trimmed of code points
+/// <= U+0020 only, as Lightbend's `Double.parseDouble` trims: `"1.0 "` is 1,
+/// while `"1.0<NEL>"`, `"1.0<NBSP>"` and `"1.0<U+2028>"` are WrongType
+/// (`expected i64`).
 #[test]
-fn whole_float_with_surrounding_whitespace_is_not_i64() {
-    for ws in ['\u{0085}', '\u{00A0}', '\u{2028}', ' '] {
+fn whole_float_trims_only_up_to_u0020() {
+    // HOCON escapes: a raw tab may not appear inside quotes.
+    for text in ["1.0 ", " 1.0", "1.0\\t", "\\t1.0 "] {
+        let cfg = parse_string(&format!("a = \"{text}\"")).unwrap();
+        assert_eq!(cfg.get_i64("a").unwrap(), 1, "{text:?}");
+        assert_eq!(cfg.get("a").unwrap().as_i64(), Some(1), "{text:?}");
+        #[cfg(feature = "serde")]
+        assert_eq!(cfg.get_as::<i64>("a").unwrap(), 1, "{text:?}");
+    }
+    for ws in ['\u{0085}', '\u{00A0}', '\u{2028}'] {
         for text in [format!("1.0{ws}"), format!("{ws}1.0")] {
             let cfg = parse_string(&format!("a = \"{text}\"")).unwrap();
             let err = cfg.get_i64("a").unwrap_err();

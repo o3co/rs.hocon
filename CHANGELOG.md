@@ -23,11 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   include: `include<NEL>` is an ordinary key, so the line is a parse error.
   The same change applies to a whole-number float string read as
   an integer. `get_i64`, `HoconValue::as_i64` and the serde integer path
-  trimmed it with `str::trim` and no longer do. `"1.0<NEL>"`, `"1.0<NBSP>"`,
-  `"1.0 "`, and the same with any other whitespace around the number, are
-  WrongType (`expected i64`, was 1), as in Lightbend and go, ts and py.
-  `"1.0"` is still 1. Workaround: remove the stray NEL, and write a number
-  string without surrounding whitespace.
+  trimmed it with `str::trim`. They now trim only code points up to U+0020,
+  as Lightbend's `Double.parseDouble` does, so only non-ASCII whitespace is no
+  longer trimmed: `"1.0<NEL>"`, `"1.0<NBSP>"`, `"1.0<U+2028>"` and the same
+  with any other non-ASCII whitespace around the number are WrongType
+  (`expected i64`, was 1), as in Lightbend. `"1.0 "`, `"1.0<TAB>"` and
+  `"1.0"` are still 1. Workaround: remove the stray NEL or non-ASCII space.
 - **`tokenize` now quotes a substitution path segment that contains HOCON
   whitespace.** Before, it quoted a segment only for a space or a tab, or for
   whitespace at either end as `str::trim` defines it. So `${"a<NBSP>b"}` and
