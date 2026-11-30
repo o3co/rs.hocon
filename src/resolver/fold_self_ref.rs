@@ -453,13 +453,20 @@ pub(crate) fn fold_or_skip_prior(
 /// values, each checked when it was saved, so it is not checked again; it can
 /// add about one more ceiling's worth (plus the field's own nesting).
 ///
-/// The bound counts exactly the substitutions the fold replaces: none when
-/// `v` has no live self-reference (the fold only clones), otherwise every
-/// `${full_key}`, and every `${full_key.…}` outside object interiors (which
-/// the fold replaces with a part of `old`, never deeper than `old`). Each
-/// counts as replaced by the whole of `old`, so the bound is never below the
-/// folded value's real depth; a splice ([`fold_concat`]) only makes it
-/// shallower. Both walks keep their own stack on the heap.
+/// The bound counts the substitutions the fold replaces: none when `v` has
+/// no live self-reference (the fold only clones), otherwise every
+/// `${full_key}`, and every `${full_key.…}` outside object interiors.
+///
+/// It is deliberately conservative: an upper bound, not the exact depth.
+/// Each replaced substitution counts as the whole of `old`, though a prefix
+/// reference (`${full_key.x}`) is replaced by the part of `old` it selects,
+/// which may be shallow, and a splice ([`fold_concat`]) removes the concat
+/// level the bound counts. So a fold may be rejected whose result would
+/// theoretically stay within the ceiling, never one that would go past it.
+/// Telling those apart needs the fold's own choices (which child, whether it
+/// splices) inside the walk; a chain has to be about 1,000 lines long for
+/// the difference to matter, so the simpler bound is kept. Both walks keep
+/// their own stack on the heap.
 pub(crate) fn check_fold_depth(
     v: &ResolverValue,
     full_key: &str,
