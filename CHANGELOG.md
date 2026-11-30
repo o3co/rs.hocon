@@ -31,18 +31,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Rust gives a spawned thread) in a release build, at 16,000 on 8 MiB, and
   sooner in a debug build. Many includes that each append to the same list
   build the same chain. `a += x` is `a = ${?a} [x]`, and each line folded the
-  key's previous value into the new one, one level deeper per line, so the
-  resolver's recursive walks of it went as deep as the chain was long. When a
-  line starts with the self-reference, as `+=` and `a = ${a} [x]` do, the
-  previous value's pieces now go in its place instead of nesting, so these
-  chains stay one level deep however long they are, and load with the same
-  value as before (tested past the old abort in a debug build on 2 MiB). A chain that puts the self-reference later in the
-  line (`a = [x] ${?a}`) still nests; past 1,000 levels it
-  is now a `HoconError::Resolve` `self-referential value too deep to resolve`
-  naming the key, at the line (or include) that passes the limit, instead of
-  an abort. Every config that loaded before reads the same, except a chain of
-  that second kind more than 1,000 lines long on one key, which could load
-  before on a large enough stack and now gets the error.
+  key's previous value into the new one a level deeper, so the resolver's
+  recursive walks went as deep as the chain was long.
+  - When a line starts with the self-reference, as `+=`, `a = ${a} [x]` and
+    `s = ${?s} x` do, the previous value's pieces now go in its place instead
+    of nesting, so the chain stays one level deep however long it is. Such a
+    chain that crashed now loads; one that loaded before reads the same
+    value.
+  - A chain that puts the self-reference anywhere else nests one level per
+    line: later in the line (`a = [x] ${?a}`), or inside an object or list
+    (`o = { prev = ${?o} }`, `a = [${?a}, x]`). Past 1,000 levels it is now a
+    `HoconError::Resolve` `self-referential value too deep to resolve` naming
+    the key, at the line (or include) that passes the limit, instead of an
+    abort.
+
+  Every config that loaded before reads the same, except a chain of the
+  second kind more than 1,000 levels deep on one key, which could load
+  before on a large enough stack and now gets the error. A document whose
+  chain of the first kind already failed may report a different one of its
+  errors, or the same error at the position of a later line.
 
 ## [1.14.3] - 2026-11-28
 

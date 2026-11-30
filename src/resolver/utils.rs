@@ -2,7 +2,7 @@ use crate::lexer::Segment;
 use crate::value::HoconValue;
 use indexmap::IndexMap;
 
-use super::fold_self_ref::check_fold_depth;
+use super::fold_self_ref::{check_fold_depth, check_known_absent_fold_depth};
 use super::types::{ResObj, ResolverValue};
 use crate::error::ResolveError;
 
@@ -190,7 +190,7 @@ pub(crate) fn deep_merge_res_obj_into(
                 ) {
                     let prior = match src_priors.get(&k) {
                         Some(src_prior) => {
-                            check_fold_depth(src_prior, &full_key, Some(&dst_folded), 0, 0)?;
+                            check_known_absent_fold_depth(src_prior, &full_key, &dst_folded)?;
                             super::fold_self_ref::fold_known_absent_self_ref(
                                 src_prior,
                                 &full_key,
