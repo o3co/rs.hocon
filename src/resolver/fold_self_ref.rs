@@ -451,7 +451,7 @@ pub(crate) fn fold_or_skip_prior(
 /// the ceiling, before the fold or any later recursive walk of the result can
 /// exhaust the stack. [`fold_nested_self_refs`] folds nested keys' saved
 /// values, each checked when it was saved, so it is not checked again; it can
-/// add at most one more ceiling's worth.
+/// add about one more ceiling's worth (plus the field's own nesting).
 ///
 /// The bound counts exactly the substitutions the fold replaces: none when
 /// `v` has no live self-reference (the fold only clones), otherwise every
@@ -474,11 +474,20 @@ pub(crate) fn check_fold_depth(
     if !contains_self_ref(v, full_key) {
         return Ok(());
     }
-    let prefix = format!("{full_key}.");
     check_bound(v, full_key, old, line, col, |sp, in_object| {
-        let key = subst_full_key(sp);
-        key == full_key || (!in_object && key.starts_with(&prefix))
+        replaced_by_fold(sp, full_key, in_object)
     })
+}
+
+/// Whether [`fold_self_ref`] replaces `sp` when folding `full_key`: an exact
+/// reference anywhere, a reference below `full_key` only outside objects.
+fn replaced_by_fold(sp: &SubstPlaceholder, full_key: &str, in_object: bool) -> bool {
+    let key = subst_full_key(sp);
+    key == full_key
+        || (!in_object
+            && key
+                .strip_prefix(full_key)
+                .is_some_and(|rest| rest.starts_with('.')))
 }
 
 /// [`check_fold_depth`] for [`fold_known_absent_self_ref`], which replaces
@@ -501,12 +510,7 @@ fn check_bound(
     col: usize,
     replaced: impl Fn(&SubstPlaceholder, bool) -> bool,
 ) -> Result<(), ResolveError> {
-    let replacement_depth = value_depth(replacement, |_, _, _| None);
-    let bound = value_depth(v, |n, depth, in_object| match n {
-        ResolverValue::Subst(sp) if replaced(sp, in_object) => Some(depth - 1 + replacement_depth),
-        _ => None,
-    });
-    if bound > MAX_SELF_REF_CHAIN_DEPTH {
+    if folded_depth_bound(v, replacement, replaced) > MAX_SELF_REF_CHAIN_DEPTH {
         return Err(ResolveError {
             message: format!(
                 "self-referential value too deep to resolve: {full_key} builds on its previous value more than {MAX_SELF_REF_CHAIN_DEPTH} levels deep"
@@ -517,6 +521,21 @@ fn check_bound(
         });
     }
     Ok(())
+}
+
+/// The depth `v` can reach once each substitution `replaced` picks (given
+/// the substitution and whether it sits inside an object) is replaced by
+/// `replacement`.
+fn folded_depth_bound(
+    v: &ResolverValue,
+    replacement: &ResolverValue,
+    replaced: impl Fn(&SubstPlaceholder, bool) -> bool,
+) -> usize {
+    let replacement_depth = value_depth(replacement, |_, _, _| None);
+    value_depth(v, |n, depth, in_object| match n {
+        ResolverValue::Subst(sp) if replaced(sp, in_object) => Some(depth - 1 + replacement_depth),
+        _ => None,
+    })
 }
 
 /// The depth of `v`: 1 for a leaf, one more for each concat, unresolved
@@ -1076,24 +1095,45 @@ mod tests {
         assert!(matches!(pieces(&folded).nodes[0], ResolverValue::Concat(_)));
     }
 
-    /// The bound counts only what the fold replaces: a `${x.a}` inside an
-    /// object of `x`'s value is not replaced by `x`'s previous value, so it
-    /// adds nothing. Counting it (as the first version did) put this at about
-    /// 1,200 levels and rejected it.
+    /// The bound counts only what the fold replaces. Folding `x`, a `${x.a}`
+    /// inside an object of `x`'s value is not replaced by `x`'s previous
+    /// value, so it adds nothing; `${x}` itself is.
     #[test]
-    fn depth_bound_skips_prefix_references_inside_objects() {
-        let chain = |bottom: ResolverValue| {
-            (0..599).fold(bottom, |v, i| concat(vec![v, list(&i.to_string())], vec![]))
+    fn depth_bound_counts_only_what_the_fold_replaces() {
+        let chain = |bottom: ResolverValue, n: usize| {
+            (0..n).fold(bottom, |v, i| concat(vec![v, list(&i.to_string())], vec![]))
         };
-        let old = chain(text("start"));
+        let old = chain(text("start"), 9); // 10 deep
         let mut fields = IndexMap::new();
-        fields.insert("a".to_string(), chain(path_subst("x.a", true)));
+        fields.insert("a".to_string(), chain(path_subst("x.a", true), 9));
         let obj = ResolverValue::Obj(ResObj {
             fields,
             prior_values: IndexMap::new(),
             reset_keys: Default::default(),
         });
+        // `${x}` at depth 2 becomes 1 + 10; the object's `${x.a}` stays at
+        // depth 3 + 9 = 12. Counting it as replaced would give 21.
         let v = concat(vec![path_subst("x", true), obj], vec![]);
-        assert!(check_fold_depth(&v, "x", Some(&old), 1, 1).is_ok());
+        let bound = folded_depth_bound(&v, &old, |sp, in_object| {
+            replaced_by_fold(sp, "x", in_object)
+        });
+        assert_eq!(bound, 12);
+    }
+
+    /// `s = ${?s} ${x}`: the added piece is a substitution that may resolve
+    /// to a list, so the previous value stays nested (and counts towards the
+    /// ceiling).
+    #[test]
+    fn substitution_only_tail_stays_nested() {
+        let previous = concat(
+            vec![make_subst("s", true), text(" "), make_subst("x", false)],
+            vec![false, true, false],
+        );
+        let line = concat(
+            vec![make_subst("s", true), text(" "), make_subst("x", false)],
+            vec![false, true, false],
+        );
+        let folded = fold_self_ref(&line, "s", &previous);
+        assert!(matches!(pieces(&folded).nodes[0], ResolverValue::Concat(_)));
     }
 }

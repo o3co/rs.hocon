@@ -91,10 +91,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `s = ${?s} x` do, the previous value's pieces now go in its place instead
     of nesting, so the chain stays one level deep however long it is. Such a
     chain that crashed now loads; one that loaded before reads the same
-    value.
-  - A chain that puts the self-reference anywhere else nests one level per
-    line: later in the line (`a = [x] ${?a}`), or inside an object or list
-    (`o = { prev = ${?o} }`, `a = [${?a}, x]`). Past 1,000 levels it is now a
+    value. This applies when the splice provably resolves the same way: the
+    chain has a list or object literal (every `+=` does), or the rest of the
+    line is plain text.
+  - Every other chain nests one level per line: the self-reference later in
+    the line (`a = [x] ${?a}`), inside an object or list
+    (`o = { prev = ${?o} }`, `a = [${?a}, x]`), or first but followed only by
+    substitutions (`s = ${?s} ${x}`). Past 1,000 levels it is now a
     `HoconError::Resolve` `self-referential value too deep to resolve` naming
     the key, at the line (or include) that passes the limit, instead of an
     abort.
@@ -103,7 +106,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   second kind more than 1,000 levels deep on one key, which could load
   before on a large enough stack and now gets the error. A document whose
   chain of the first kind already failed may report a different one of its
-  errors, or the same error at the position of a later line.
+  errors, or the same error at the position of a later line; with
+  `allow_unresolved`, one whose failing chain also holds a missing
+  substitution may now load unresolved and fail when resolved later.
 
 - **A substitution cycle written twice aborted the process
   ([#199](https://github.com/o3co/rs.hocon/issues/199)).** `a = ${?b}` /
