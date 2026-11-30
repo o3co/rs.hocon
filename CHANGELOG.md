@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A stray `}` at the top level of a document without root braces
+  silently dropped the rest of the document
+  ([#211](https://github.com/o3co/rs.hocon/issues/211)).** `a = 1` / `}` /
+  `b = 2` loaded as `{"a":1}` with no error; `a = [1]}[2]`, `a = 1}`,
+  `a = foo}bar` and a leading `}` also loaded with everything after the `}`
+  dropped. ts.hocon and go.hocon already rejected these. The root's field
+  loop stopped at the `}`, and nothing checked that it had reached the end of
+  the document. Such a document
+  is now a `HoconError::Parse` `unbalanced close brace '}' with no open
+  brace`, as in Lightbend, at the position of the `}`. In an included file it
+  is reported as a `HoconError::Resolve` naming that file, as other parse
+  errors in includes are. Documents with root braces were already checked and
+  are unchanged. Only malformed input changes: every valid config reads the
+  same.
+
 ## [1.14.3] - 2026-11-28
 
 **Patch.** A substitution cycle written twice (`a = ${?b}` / `b = ${?a}`,
