@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.14.4] - 2026-11-30
+
+**Patch.** A stray `}` at the top level of a document without root braces is
+now a parse error, as in Lightbend, instead of silently dropping the rest of
+the document (#211). A long chain of `+=` appends to one key no longer aborts
+the process with a stack overflow (#220): such chains stay one level deep and
+load at any length. A chain that still nests (`a = [x] ${?a}`,
+`o = { prev = ${?o} }`, `s = ${?s} ${x}`) now fails past 1,000 levels on one
+key with a `ResolveError` instead of an abort. The limit is set from theory,
+and the check is deliberately conservative, so a line on top of a chain
+already at the limit can fail early. Every valid config reads the same,
+except such a nesting chain of about 1,000 levels or more, which could load
+before on a large enough stack.
+
 ### Fixed
 
 - **A stray `}` at the top level of a document without root braces
@@ -57,11 +71,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     1,000 levels theoretically use at most about 1 MiB, half of that stack.
 
   **Behaviour change.** Every config that loaded before reads the same,
-  except a chain of the second kind more than 1,000 levels deep on one key,
-  such as `a = [x] ${?a}`, `o = { prev = ${?o} }` or `s = ${?s} ${x}`
-  written more than 1,000 times. It could load before on a large enough
-  stack, and now gets the error. `+=` chains never count towards the limit.
-  A document whose
+  except a chain of the second kind about 1,000 levels deep or more on one
+  key, such as `a = [x] ${?a}`, `o = { prev = ${?o} }` or `s = ${?s} ${x}`
+  written about 1,000 times or more. It could load before on a large enough
+  stack, and now gets the error. `+=` chains on their own never count
+  towards the limit; a `+=` line on top of a nesting chain already at the
+  limit can fail with it, because the check is conservative. A document whose
   chain of the first kind already failed may report a different one of its
   errors, or the same error at the position of a later line; with
   `allow_unresolved`, one whose failing chain also holds a missing
@@ -1432,7 +1447,8 @@ A subset of these fixes change observable runtime behavior. The most likely user
 - Optional Serde deserialization support (`serde` feature flag)
 - Lightbend equivalence tests (equiv01 through equiv05)
 
-[Unreleased]: https://github.com/o3co/rs.hocon/compare/v1.14.3...HEAD
+[Unreleased]: https://github.com/o3co/rs.hocon/compare/v1.14.4...HEAD
+[1.14.4]: https://github.com/o3co/rs.hocon/compare/v1.14.3...v1.14.4
 [1.14.3]: https://github.com/o3co/rs.hocon/compare/v1.14.2...v1.14.3
 [1.14.2]: https://github.com/o3co/rs.hocon/compare/v1.14.1...v1.14.2
 [1.14.1]: https://github.com/o3co/rs.hocon/compare/v1.14.0...v1.14.1
