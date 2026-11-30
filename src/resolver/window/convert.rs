@@ -1,7 +1,7 @@
-//! Translation at the module's boundary: the document tree into the
-//! resolver's values ([`load`]), and the resolver's values (or a tree not
-//! resolved yet) into the public value types ([`to_hocon`],
-//! [`pending_view`]). A value kept unresolved becomes a
+//! Translation at the module's boundary: public values into a document tree
+//! ([`from_hocon_map`]), the document tree into the resolver's values
+//! ([`load`]), and the resolver's values (or a tree not resolved yet) into the
+//! public value types ([`to_hocon_fields`], [`pending_view`]). A value kept unresolved becomes a
 //! [`HoconValue::Placeholder`] holding its kept form ([`Kept`]), which the
 //! getters walk.
 
@@ -11,7 +11,7 @@ use indexmap::IndexMap;
 
 use crate::value::{HoconValue, Kept, PlaceholderValue};
 
-use super::doc::{DObj, DVal};
+use super::doc::{DObj, DSlot, DSubst, DVal};
 use super::key::path_key;
 use super::objects::Obj;
 use super::values::{Concat, Path, Slot, Subst, Val};
@@ -58,6 +58,41 @@ fn load_val(v: &DVal, path: &Path) -> Val {
             line: c.line,
             col: c.col,
         })),
+    }
+}
+
+// ------------------------------------------------------------- public values in
+
+/// A resolved public object as a document tree (a resolved `Config` handed
+/// to `with_fallback` / `resolve_with`, a `.properties` include). A string
+/// counts as quoted, as in Lightbend's `fromAnyRef`.
+pub(crate) fn from_hocon_map(m: &IndexMap<String, crate::value::HoconValue>) -> DObj {
+    DObj {
+        fields: m
+            .iter()
+            .map(|(k, v)| (k.clone(), DSlot::one(from_hocon(v), 0)))
+            .collect(),
+        flag: false,
+    }
+}
+
+fn from_hocon(v: &crate::value::HoconValue) -> DVal {
+    use crate::value::HoconValue;
+    match v {
+        HoconValue::Object(m) => DVal::Obj(from_hocon_map(m)),
+        HoconValue::Array(items) => DVal::List(items.iter().map(from_hocon).collect()),
+        HoconValue::Scalar(s) => DVal::scalar(s.clone(), true),
+        // A placeholder of a Config that keeps its own tree is never read
+        // here (that tree is merged instead); one made by hand stands for
+        // its substitution.
+        HoconValue::Placeholder(p) => DVal::Subst(DSubst {
+            path: p.path.split('.').map(str::to_string).collect(),
+            optional: p.optional,
+            prefix_len: 0,
+            list_suffix: false,
+            line: 0,
+            col: 0,
+        }),
     }
 }
 

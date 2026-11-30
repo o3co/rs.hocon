@@ -5,14 +5,13 @@
 //! consolidation of §1.4: adjacent pieces that are neither a substitution
 //! nor a concatenation.
 
-use crate::error::{HoconError, ParseError, ResolveError};
 use crate::parser::{AstField, AstNode};
 use crate::resolver::include_loader::{self, Source};
 use crate::resolver::types::InternalResolveOptions;
 
-use super::doc::{
-    from_hocon_map, relativize, write, ChainGuard, DConcat, DObj, DSlot, DSubst, DVal,
-};
+use super::convert::from_hocon_map;
+use super::doc::{relativize, write, ChainGuard, DConcat, DObj, DSlot, DSubst, DVal};
+use super::error::Error;
 
 /// Builds one document's tree. An included file is built on its own, from
 /// its own root, with its own options.
@@ -26,26 +25,16 @@ impl<'a> Builder<'a> {
     }
 
     /// The root object of a document.
-    pub(crate) fn build(&self, ast: AstNode) -> Result<DObj, HoconError> {
+    pub(crate) fn build(&self, ast: AstNode) -> Result<DObj, Error> {
         match ast {
             AstNode::Object { fields, .. } => self.body(fields, &[], 0),
-            _ => Err(HoconError::Resolve(ResolveError {
-                message: "root AST must be an object".into(),
-                path: String::new(),
-                line: 0,
-                col: 0,
-            })),
+            _ => Err(Error::RootNotObject),
         }
     }
 
     /// `depth` counts the lists the parser is inside; the value of a `+=`
     /// counts as one (§2.3, Lightbend ConfigParser.java:275 `arrayCount`).
-    fn body(
-        &self,
-        fields: Vec<AstField>,
-        path: &[String],
-        depth: usize,
-    ) -> Result<DObj, HoconError> {
+    fn body(&self, fields: Vec<AstField>, path: &[String], depth: usize) -> Result<DObj, Error> {
         let mut obj = DObj::default();
         for field in fields {
             self.apply_field(&mut obj, field, path, depth)?;
@@ -59,7 +48,7 @@ impl<'a> Builder<'a> {
         field: AstField,
         path: &[String],
         depth: usize,
-    ) -> Result<(), HoconError> {
+    ) -> Result<(), Error> {
         if field.key.is_empty() {
             return self.include(obj, field.value, path, depth);
         }
@@ -69,13 +58,7 @@ impl<'a> Builder<'a> {
         let v = if field.append {
             if depth > 0 {
                 // §2.3 [LB ConfigParser.java:262-276]
-                return Err(HoconError::Parse(ParseError {
-                    message: "'+=' is not supported inside a list value (Lightbend: += does \
-                              not work nested inside a list)"
-                        .into(),
-                    line: at.0,
-                    col: at.1,
-                }));
+                return Err(Error::AppendInList { at });
             }
             // §2.2: `k += v` is `k = ${?k} [v]`, with k's full path in this file.
             let item = self.value(field.value, &full, depth + 1)?;
@@ -118,7 +101,7 @@ impl<'a> Builder<'a> {
         node: AstNode,
         path: &[String],
         depth: usize,
-    ) -> Result<(), HoconError> {
+    ) -> Result<(), Error> {
         let (sources, pos) = match node {
             AstNode::Include {
                 path: include_path,
@@ -170,12 +153,7 @@ impl<'a> Builder<'a> {
         }
         if depth > 0 && !included.is_resolved() {
             // §2.3 [LB ConfigParser.java:211-214]
-            return Err(HoconError::Parse(ParseError {
-                message: "an include with substitutions is not supported inside a list value"
-                    .into(),
-                line: at.0,
-                col: at.1,
-            }));
+            return Err(Error::IncludeInList { at });
         }
         if !path.is_empty() {
             relativize(&mut included, path);
@@ -188,7 +166,7 @@ impl<'a> Builder<'a> {
         Ok(())
     }
 
-    fn value(&self, ast: AstNode, path: &[String], depth: usize) -> Result<DVal, HoconError> {
+    fn value(&self, ast: AstNode, path: &[String], depth: usize) -> Result<DVal, Error> {
         Ok(match ast {
             // A parser-inserted separator is unquoted whitespace (§1.3 rule 3).
             AstNode::Scalar {
@@ -219,21 +197,15 @@ impl<'a> Builder<'a> {
                 return self.concat(nodes, path, depth, (pos.line, pos.col))
             }
             AstNode::Include { pos, .. } => {
-                return Err(HoconError::Resolve(ResolveError {
-                    message: "internal: an include is not a value".into(),
-                    path: String::new(),
-                    line: pos.line,
-                    col: pos.col,
-                }))
+                return Err(Error::IncludeAsValue {
+                    at: (pos.line, pos.col),
+                })
             }
             #[cfg(feature = "include-package")]
             AstNode::PackageInclude { pos, .. } => {
-                return Err(HoconError::Resolve(ResolveError {
-                    message: "internal: an include is not a value".into(),
-                    path: String::new(),
-                    line: pos.line,
-                    col: pos.col,
-                }))
+                return Err(Error::IncludeAsValue {
+                    at: (pos.line, pos.col),
+                })
             }
         })
     }
@@ -247,7 +219,7 @@ impl<'a> Builder<'a> {
         path: &[String],
         depth: usize,
         at: (usize, usize),
-    ) -> Result<DVal, HoconError> {
+    ) -> Result<DVal, Error> {
         let mut pieces: Vec<DVal> = Vec::with_capacity(nodes.len());
         let mut nodes = nodes.into_iter().peekable();
         while let Some(node) = nodes.next() {
@@ -285,11 +257,7 @@ impl<'a> Builder<'a> {
 /// §1.3 at parse time (§1.4): join left to right; a substitution, or an
 /// object that holds one next to a list (which would need the list
 /// conversion), stays a piece of its own.
-fn consolidate(
-    pieces: Vec<DVal>,
-    path: &[String],
-    at: (usize, usize),
-) -> Result<Vec<DVal>, ResolveError> {
+fn consolidate(pieces: Vec<DVal>, path: &[String], at: (usize, usize)) -> Result<Vec<DVal>, Error> {
     let mut out: Vec<DVal> = Vec::with_capacity(pieces.len());
     for p in pieces {
         let flat = match p {
@@ -312,9 +280,11 @@ fn join(
     right: DVal,
     path: &[String],
     at: (usize, usize),
-) -> Result<(), ResolveError> {
-    let mismatch = |l: &DVal, r: &DVal| {
-        ResolveError::concat_type_mismatch(l.type_name(), r.type_name(), at.0, at.1)
+) -> Result<(), Error> {
+    let mismatch = |l: &DVal, r: &DVal| Error::ConcatType {
+        left: l.type_name(),
+        right: r.type_name(),
+        at,
     };
     let left_kind = Kind::of(out.last().expect("a built piece"));
     let right_kind = Kind::of(&right);

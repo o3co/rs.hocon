@@ -13,12 +13,15 @@
 //! - [`resolve`]: walking stacks, lookup, cycles (§3, §6, §7.2, §8.2).
 //! - [`task`]: the resolver's recursion on the heap, so a chain of
 //!   look-backs nests on no thread's stack.
-//! - [`convert`]: translation to and from the public value types, at this
-//!   boundary only.
+//! - [`convert`]: translation to and from the public value types, and
+//!   [`error`]: the module's errors, translated to `HoconError` here, at
+//!   this boundary only. `ScalarValue` is the one public type used inside:
+//!   a plain value type (raw text and its kind), kept as data.
 
 mod build;
 mod convert;
 mod doc;
+mod error;
 mod key;
 mod memo;
 mod objects;
@@ -39,7 +42,9 @@ pub(crate) use doc::DObj as Tree;
 
 /// A document's tree, every assignment kept (phase 1).
 pub(crate) fn build(ast: AstNode, opts: &InternalResolveOptions) -> Result<Tree, HoconError> {
-    build::Builder::new(opts).build(ast)
+    build::Builder::new(opts)
+        .build(ast)
+        .map_err(error::Error::into_hocon)
 }
 
 /// Resolve a tree (phase 2): the root object's fields as public values; under
@@ -48,14 +53,14 @@ pub(crate) fn resolve(
     tree: &Tree,
     opts: &InternalResolveOptions,
 ) -> Result<IndexMap<String, HoconValue>, HoconError> {
-    let root = resolve_model(tree, opts)?;
+    let root = resolve_model(tree, opts).map_err(error::Error::into_hocon)?;
     Ok(convert::to_hocon_fields(&root))
 }
 
 fn resolve_model(
     tree: &Tree,
     opts: &InternalResolveOptions,
-) -> Result<std::rc::Rc<objects::Obj>, HoconError> {
+) -> Result<std::rc::Rc<objects::Obj>, error::Error> {
     let r = resolve::Resolver::new(
         convert::load(tree),
         resolve::Options {
@@ -74,7 +79,7 @@ pub(crate) fn with_fallback(receiver: &Tree, fallback: &Tree) -> Tree {
 
 /// A resolved object as a tree (a Config without a tree of its own).
 pub(crate) fn tree_from_values(m: &IndexMap<String, HoconValue>) -> Tree {
-    doc::from_hocon_map(m)
+    convert::from_hocon_map(m)
 }
 
 /// A tree not resolved yet as public values, each value that is not
@@ -91,7 +96,7 @@ pub(crate) fn kept_for_test(
     tree: &Tree,
     opts: &InternalResolveOptions,
 ) -> Result<(String, i64), HoconError> {
-    let root = resolve_model(tree, opts)?;
+    let root = resolve_model(tree, opts).map_err(error::Error::into_hocon)?;
     let v = values::Val::Obj(root);
     Ok((convert::kept_form_json(&v), convert::written_weight(&v)))
 }

@@ -22,7 +22,7 @@ use std::rc::Rc;
 
 use indexmap::IndexMap;
 
-use crate::error::ResolveError;
+use super::error::Error;
 use crate::value::{ScalarType, ScalarValue};
 
 use super::values::{
@@ -1148,8 +1148,12 @@ pub(crate) fn type_name(v: &Val) -> &'static str {
     }
 }
 
-fn mismatch(left: &Val, right: &Val, line: usize, col: usize) -> ResolveError {
-    ResolveError::concat_type_mismatch(type_name(left), type_name(right), line, col)
+fn mismatch(left: &Val, right: &Val, line: usize, col: usize) -> Error {
+    Error::ConcatType {
+        left: type_name(left),
+        right: type_name(right),
+        at: (line, col),
+    }
 }
 
 /// §1.3: join the last built piece with `right`, in place. Only a value kept
@@ -1160,7 +1164,7 @@ pub(crate) fn join(
     right: Val,
     line: usize,
     col: usize,
-) -> Result<(), ResolveError> {
+) -> Result<(), Error> {
     let mut left = builder.last().expect("a built piece").clone();
     let mut right = right;
     if left.is_pending() || right.is_pending() {
@@ -1209,11 +1213,7 @@ pub(crate) fn join(
 /// §1.3: join `pieces` left to right. One value remains unless a piece is
 /// kept unresolved. A concatenation's object joins extend one overlay
 /// (§10.2 item 1), folded join by join.
-pub(crate) fn consolidate(
-    pieces: Vec<Val>,
-    line: usize,
-    col: usize,
-) -> Result<Vec<Val>, ResolveError> {
+pub(crate) fn consolidate(pieces: Vec<Val>, line: usize, col: usize) -> Result<Vec<Val>, Error> {
     let mut out: Vec<Val> = Vec::new();
     let mut own: Option<Rc<Obj>> = None; // an overlay this call made
     for q in pieces {

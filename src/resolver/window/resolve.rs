@@ -22,9 +22,9 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 
-use crate::error::{HoconError, NotResolvedError, ResolveError};
 use crate::value::ScalarValue;
 
+use super::error::Error;
 use super::key::path_key;
 use super::memo::{ConcatKey, Memo, NotFoundKey, RawSubstKey, StackKey};
 use super::objects::{consolidate, fallback, is_whitespace_string, Obj};
@@ -54,12 +54,12 @@ pub(crate) struct ReEntry {
 /// the resolve.
 pub(crate) enum Sig {
     ReEntry(Box<ReEntry>),
-    Error(HoconError),
+    Error(Error),
 }
 
-impl From<ResolveError> for Sig {
-    fn from(e: ResolveError) -> Sig {
-        Sig::Error(HoconError::Resolve(e))
+impl From<Error> for Sig {
+    fn from(e: Error) -> Sig {
+        Sig::Error(e)
     }
 }
 
@@ -122,7 +122,7 @@ impl Resolver {
     }
 
     /// §3.1: the root object, resolved in the root view.
-    pub(crate) fn resolve(self: &Rc<Self>) -> Result<Rc<Obj>, HoconError> {
+    pub(crate) fn resolve(self: &Rc<Self>) -> Result<Rc<Obj>, Error> {
         let root = self.root.clone();
         let fut = self.resolve_obj(root, View::root(), None);
         match self.exec.run(fut) {
@@ -132,11 +132,7 @@ impl Resolver {
                 // Every frame catches or passes a re-entry; none is left
                 // past the outermost one.
                 let s = e.closing.expect("a re-entry has a closing frame");
-                Err(HoconError::Resolve(error(
-                    &s,
-                    "circular substitution",
-                    "is part of a cycle",
-                )))
+                Err(cycle(&s))
             }
         }
     }
@@ -742,7 +738,7 @@ impl Resolver {
                 Ok(None) => return Ok((None, None, false)),
                 Err(ChildStop::GaveUp) => return Ok((None, None, true)),
                 Err(ChildStop::KeptHides) => {
-                    return Err(Sig::Error(not_resolved(&s, &path)));
+                    return Err(Sig::Error(not_resolved(&path)));
                 }
             }
         }
@@ -848,9 +844,7 @@ impl Resolver {
                         || self.st.borrow().active.is_empty();
                     if ends {
                         let closing = e.closing.as_ref().expect("set above");
-                        return Err(
-                            error(closing, "circular substitution", "is part of a cycle").into(),
-                        );
+                        return Err(cycle(closing).into());
                     }
                     e.hops += 1;
                     return Err(Sig::ReEntry(e));
@@ -937,7 +931,7 @@ impl Resolver {
         }
         if r.is_none() && !s.optional {
             if !self.opts.allow_unresolved {
-                return Err(error(s, "could not resolve substitution", "").into());
+                return Err(undefined(s, "").into());
             }
             r = Some(Unresolved::subst(s));
         }
@@ -998,9 +992,8 @@ impl Resolver {
         }
         if s.list_suffix && self.opts.use_env {
             let base = s.path.join(".");
-            return Err(error(
+            return Err(undefined(
                 s,
-                "could not resolve substitution",
                 &format!("(no environment variables {base}_0, {base}_1, … set)"),
             )
             .into());
@@ -1008,7 +1001,7 @@ impl Resolver {
         if self.opts.allow_unresolved {
             return Ok(Some(Unresolved::subst(s)));
         }
-        Err(error(s, "could not resolve substitution", "").into())
+        Err(undefined(s, "").into())
     }
 }
 
@@ -1230,33 +1223,35 @@ fn sub_key(s: &Subst) -> String {
     key
 }
 
-fn error(s: &Subst, what: &str, detail: &str) -> ResolveError {
-    let key = sub_key(s);
-    let mut message = format!("{what}: ${{{key}}}");
-    if !detail.is_empty() {
-        message.push(' ');
-        message.push_str(detail);
-    }
-    ResolveError {
-        message,
-        path: key,
-        line: s.line,
-        col: s.col,
+/// §6.3: a re-entry no member caught; `s` closes the cycle.
+fn cycle(s: &Subst) -> Error {
+    Error::Cycle {
+        key: sub_key(s),
+        at: (s.line, s.col),
     }
 }
 
-/// §8.2 / J7: the lookup of `s` for `requested` met a value kept unresolved
-/// below an object before the path was decided. `.path` is the requested
-/// path, as in Lightbend's NotResolved.
-fn not_resolved(_s: &Subst, requested: &Path) -> HoconError {
-    HoconError::NotResolved(NotResolvedError {
+/// §7.2 step 4: nothing found for the required `s`.
+fn undefined(s: &Subst, detail: &str) -> Error {
+    Error::Undefined {
+        key: sub_key(s),
+        detail: detail.to_string(),
+        at: (s.line, s.col),
+    }
+}
+
+/// §8.2 / J7: a lookup met a value kept unresolved below an object before the
+/// path was decided. The path is the requested one, as in Lightbend's
+/// NotResolved.
+fn not_resolved(requested: &Path) -> Error {
+    Error::NotResolved {
         path: path_key(requested),
-    })
+    }
 }
 
 /// §8.2: an unresolved merge with an object on top next to a list.
 fn pending_next_to_list(c: &Concat) -> Sig {
-    Sig::Error(HoconError::NotResolved(NotResolvedError {
+    Sig::Error(Error::NotResolved {
         path: path_key(&c.fpath),
-    }))
+    })
 }

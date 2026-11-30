@@ -18,7 +18,8 @@
 use indexmap::IndexMap;
 
 use crate::depth::MAX_SELF_REF_CHAIN_DEPTH;
-use crate::error::ResolveError;
+
+use super::error::Error;
 use crate::value::{ScalarType, ScalarValue};
 
 use super::key::path_key;
@@ -212,16 +213,11 @@ impl ChainGuard {
         0
     }
 
-    fn check(chain: usize, path: &[String], at: (usize, usize)) -> Result<usize, ResolveError> {
+    fn check(chain: usize, path: &[String], at: (usize, usize)) -> Result<usize, Error> {
         if chain > MAX_SELF_REF_CHAIN_DEPTH {
-            let key = path_key(path);
-            return Err(ResolveError {
-                message: format!(
-                    "self-referential value too deep to resolve: {key} builds on its previous value more than {MAX_SELF_REF_CHAIN_DEPTH} levels deep"
-                ),
-                path: key,
-                line: at.0,
-                col: at.1,
+            return Err(Error::ChainTooDeep {
+                key: path_key(path),
+                at,
             });
         }
         Ok(chain)
@@ -241,7 +237,7 @@ pub(crate) fn write(
     top: DSlot,
     path: &[String],
     at: (usize, usize),
-) -> Result<(), ResolveError> {
+) -> Result<(), Error> {
     let Some(ex) = obj.fields.get_mut(k) else {
         obj.fields.insert(k.to_string(), top);
         return Ok(());
@@ -386,40 +382,5 @@ pub(crate) fn relativize(o: &mut DObj, prefix: &[String]) {
             }
             DVal::Scalar { .. } => {}
         }
-    }
-}
-
-// ------------------------------------------------------------- public values
-
-/// A resolved public object as a document tree (a resolved `Config` handed
-/// to `with_fallback` / `resolve_with`, a `.properties` include). A string
-/// counts as quoted, as in Lightbend's `fromAnyRef`.
-pub(crate) fn from_hocon_map(m: &IndexMap<String, crate::value::HoconValue>) -> DObj {
-    DObj {
-        fields: m
-            .iter()
-            .map(|(k, v)| (k.clone(), DSlot::one(from_hocon(v), 0)))
-            .collect(),
-        flag: false,
-    }
-}
-
-fn from_hocon(v: &crate::value::HoconValue) -> DVal {
-    use crate::value::HoconValue;
-    match v {
-        HoconValue::Object(m) => DVal::Obj(from_hocon_map(m)),
-        HoconValue::Array(items) => DVal::List(items.iter().map(from_hocon).collect()),
-        HoconValue::Scalar(s) => DVal::scalar(s.clone(), true),
-        // A placeholder of a Config that keeps its own tree is never read
-        // here (that tree is merged instead); one made by hand stands for
-        // its substitution.
-        HoconValue::Placeholder(p) => DVal::Subst(DSubst {
-            path: p.path.split('.').map(str::to_string).collect(),
-            optional: p.optional,
-            prefix_len: 0,
-            list_suffix: false,
-            line: 0,
-            col: 0,
-        }),
     }
 }
