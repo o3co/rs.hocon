@@ -11,8 +11,8 @@
 //!   short chains keep their values.
 //! - A chain that still nests (the self-reference later in the line, or
 //!   inside an object or list) fails with a `ResolveError` past
-//!   `MAX_SELF_REF_CHAIN_DEPTH` (1,000) levels. One input just over it checks
-//!   the error.
+//!   `MAX_SELF_REF_CHAIN_DEPTH` (1,000) levels. One input just over it, in
+//!   one file and across includes, checks the error.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -162,6 +162,34 @@ fn a_chain_that_nests_fails_just_past_the_limit() {
             );
             assert_eq!(e.path, "a");
             assert_eq!((e.line, e.col), (LIMIT + 2, 1));
+        }
+        Err(other) => panic!("expected a resolve error, got {other}"),
+        Ok(_) => panic!("expected a resolve error, the document loaded"),
+    }
+}
+
+#[test]
+fn a_chain_that_nests_across_includes_fails_at_the_include() {
+    // Two includes of a 501-line chain: just past the limit.
+    let dir = tempfile::tempdir().unwrap();
+    let body = lines(LIMIT / 2 + 1, |i| format!("a = [{i}] ${{?a}}"));
+    std::fs::write(dir.path().join("inc.conf"), body).unwrap();
+    let root = dir.path().join("root.conf");
+    std::fs::write(
+        &root,
+        "a = []\ninclude \"inc.conf\"\ninclude \"inc.conf\"\n",
+    )
+    .unwrap();
+    match hocon::parse_file_with_env(&root, &HashMap::new()) {
+        Err(HoconError::Resolve(e)) => {
+            assert!(
+                e.message
+                    .starts_with("self-referential value too deep to resolve: a "),
+                "{}",
+                e.message
+            );
+            // The second include's position (its path, column 9).
+            assert_eq!((e.line, e.col), (3, 9));
         }
         Err(other) => panic!("expected a resolve error, got {other}"),
         Ok(_) => panic!("expected a resolve error, the document loaded"),
