@@ -96,15 +96,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     line is plain text.
   - Every other chain nests one level per line: the self-reference later in
     the line (`a = [x] ${?a}`), inside an object or list
-    (`o = { prev = ${?o} }`, `a = [${?a}, x]`), or first but followed only by
-    substitutions (`s = ${?s} ${x}`). Past 1,000 levels it is now a
-    `HoconError::Resolve` `self-referential value too deep to resolve` naming
-    the key, at the line (or include) that passes the limit, instead of an
-    abort.
+    (`o = { prev = ${?o} }`, `a = [${?a}, x]`), or first but with no list or
+    object literal and a substitution after it (`s = ${?s} ${x}`). Past 1,000
+    levels it is now a `HoconError::Resolve` `self-referential value too deep
+    to resolve` naming the key, at the line (or include) that passes the
+    limit, instead of an abort. Why 1,000: theoretically, the stack one level
+    costs times the levels allowed has to fit the 2 MiB that Rust gives a
+    spawned thread, with a margin. A level is a handful of resolver frames,
+    about 0.5–1 KiB in a release build, so 1,000 levels theoretically use at
+    most about 1 MiB, half of that stack.
 
-  Every config that loaded before reads the same, except a chain of the
-  second kind more than 1,000 levels deep on one key, which could load
-  before on a large enough stack and now gets the error. A document whose
+  **Behaviour change.** Every config that loaded before reads the same,
+  except a chain of the second kind more than 1,000 levels deep on one key,
+  such as `a = [x] ${?a}`, `o = { prev = ${?o} }` or `s = ${?s} ${x}`
+  written more than 1,000 times. It could load before on a large enough
+  stack, and now gets the error. `+=` chains never count towards the limit.
+  A document whose
   chain of the first kind already failed may report a different one of its
   errors, or the same error at the position of a later line; with
   `allow_unresolved`, one whose failing chain also holds a missing

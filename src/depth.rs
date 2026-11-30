@@ -65,7 +65,8 @@ pub(crate) const MAX_DOCUMENT_DEPTH: usize = 128;
 /// the rest of the line is plain text). Every other chain nests one level per
 /// line: the self-reference later in the line (`a = [x] ${?a}`), inside an
 /// object or list (`o = { prev = ${?o} }`, `a = [${?a}, x]`), or first but
-/// followed only by substitutions (`s = ${?s} ${x}`). The resolver
+/// with no list or object literal and a substitution after it
+/// (`s = ${?s} ${x}`). The resolver
 /// walks the result recursively, so without a bound enough such lines
 /// exhaust the thread's stack, which in Rust aborts the whole process instead
 /// of returning an error. Each fold is checked first, and one that could go
