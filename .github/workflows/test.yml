@@ -4,6 +4,11 @@ on:
     branches: [master, develop, main, "release/**"]
   pull_request:
     branches: [master, develop, main, "release/**"]
+  # Nightly on the default branch: the fixtures come from xx.hocon main, so an
+  # xx change that breaks this impl is caught within a day, not on the next push.
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
 
 jobs:
   test:
