@@ -766,8 +766,9 @@ fn record_failures(rec: &Record, budget: Duration, run: ModeRun) -> Vec<Failure>
         let document = rec.document.clone();
         let (tx, rx) = mpsc::channel();
         let m = mode.to_string();
+        // A thread of the default size: the resolver keeps its nesting on the
+        // heap (rs#220, rs#230).
         std::thread::Builder::new()
-            .stack_size(16 << 20)
             .spawn(move || {
                 let r =
                     std::panic::catch_unwind(|| run(&m, &want, &document)).unwrap_or_else(|p| {

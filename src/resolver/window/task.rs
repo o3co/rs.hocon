@@ -6,9 +6,16 @@
 //! look-backs. Written as futures and driven by [`Exec::run`], it never
 //! exhausts the thread's stack, however long the chain: each nested call is
 //! a boxed future on a heap-allocated stack, and the driver polls only the
-//! top one, so every poll starts from the same host frame. The same document
-//! therefore gives the same result, or the same typed error, on any thread
-//! stack and in any build profile.
+//! top one, so every poll starts from the same host frame.
+//!
+//! The lazy objects a resolve builds nest as deep too (an object
+//! concatenated onto its own field, N times, is N wrappers deep); their
+//! accessors compute the wrapped objects' answers first, from a work list
+//! ([`super::objects`]), so they do not recurse per level either. What still
+//! recurses on the host stack is a walk over one value's own nesting
+//! (converting a result, dropping it), which the parser bounds: a document
+//! is at most `MAX_DOCUMENT_DEPTH` levels deep, and a key may build on its
+//! own value in a nesting form at most `MAX_SELF_REF_CHAIN_DEPTH` times.
 //!
 //! A caller `.await`s [`Exec::call`] at once: the call pushes the callee, the
 //! caller returns `Pending`, the driver runs the callee to completion, and

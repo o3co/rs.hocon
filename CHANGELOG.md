@@ -105,13 +105,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Tree` and `resolve_tree` takes `&Tree` and returns the root's fields;
   errors are `HoconError`.
 
-  **Recursion and bounds**: the resolver keeps its nesting on the heap, so
-  no document exhausts a thread's stack while it resolves, in any build
-  profile: `+=` loads at any length, and an object chain
-  `o = { prev = ${?o} }` no longer aborts a debug build
-  ([#230](https://github.com/o3co/rs.hocon/issues/230)). A key that builds
-  on its own value in a form that nests still fails past 1,000 levels with
-  the same typed error (#220, #228). rs#199's post-cut bounds ("substitution
+  **Recursion and bounds**: the resolver keeps its nesting on the heap, and
+  the lazy objects it builds answer from a work list, so neither a chain of
+  look-backs nor an object concatenated onto its own field N times recurses
+  on the thread's stack, in any build profile: `+=` loads at any length, and
+  so does `o = ${?o} { k = … }` (a 2,000-line test runs on the default test
+  thread). What still recurses is a walk over one value's own nesting
+  (converting or dropping a result), which the parser bounds: a document is
+  at most 128 levels deep, and a key builds on its own value in a nesting
+  form (`o = { prev = ${?o} }`) at most 1,000 times, theoretically well
+  within a 2 MiB thread; past that it fails with the same typed error as
+  before (#220, #228), which closes
+  [#230](https://github.com/o3co/rs.hocon/issues/230). rs#199's post-cut bounds ("substitution
   cycle too complex", "resolved value too large") are gone: the resolution
   model terminates by itself. **develop has no general limit on the work a
   resolve does after a cycle break until rs-C ports the model's §10.3

@@ -45,6 +45,7 @@ pub(crate) struct Obj {
     inert: Cell<Option<bool>>,
     unres: RefCell<Option<Rc<Vec<String>>>>,
     carl: RefCell<Option<Rc<Vec<String>>>>,
+    flagc: Cell<Option<bool>>,
 }
 
 enum Kind {
@@ -83,7 +84,7 @@ struct Substituted {
     base: Rc<Obj>,
     subst: Rc<Subst>,
     path: Path,
-    cache: RefCell<HashMap<String, Rc<Slot>>>,
+    cache: RefCell<HashMap<String, Option<Rc<Slot>>>>,
     fields: RefCell<Option<Fields>>,
 }
 
@@ -96,6 +97,7 @@ impl Obj {
             inert: Cell::new(None),
             unres: RefCell::new(None),
             carl: RefCell::new(None),
+            flagc: Cell::new(None),
         })
     }
 
@@ -158,8 +160,8 @@ impl Obj {
         }
     }
 
-    /// §1.2 ignoresFallbacks.
-    pub(crate) fn flag(&self) -> bool {
+    /// §1.2 ignoresFallbacks, computed from this object's own parts.
+    fn flag_now(&self) -> bool {
         match &self.kind {
             Kind::Plain { flag, .. } => *flag,
             Kind::Patch { base, .. } => base.flag(),
@@ -171,25 +173,25 @@ impl Obj {
         }
     }
 
-    pub(crate) fn get_field(&self, k: &str) -> Option<Rc<Slot>> {
+    /// Key `k`'s field from what is already known: `Err` names a wrapped
+    /// object whose field of `k` is needed first.
+    fn try_field(&self, k: &str) -> Field {
         match &self.kind {
-            Kind::Plain { fields, .. } => fields.get(k).cloned(),
+            Kind::Plain { fields, .. } => Ok(fields.get(k).cloned()),
             Kind::Patch {
                 base, key, field, ..
             } => {
                 if k == key {
-                    field.clone()
-                } else {
-                    base.get_field(k)
+                    return Ok(field.clone());
                 }
+                known_field(base, k)
             }
-            Kind::Overlay(o) => o.get_field(k),
-            Kind::Substituted(s) => s.get_field(k),
+            Kind::Overlay(o) => o.fold_field(k, &mut |l| known_field(l, k)),
+            Kind::Substituted(s) => s.field_with(k, &mut |b| known_field(b, k)),
         }
     }
 
-    /// The keys in order.
-    pub(crate) fn field_keys(self: &Rc<Self>) -> Rc<Vec<String>> {
+    fn field_keys_now(self: &Rc<Self>) -> Rc<Vec<String>> {
         match &self.kind {
             Kind::Plain { fields, .. } => Rc::new(fields.keys().cloned().collect()),
             Kind::Patch {
@@ -222,23 +224,7 @@ impl Obj {
         }
     }
 
-    /// The number of keys, without listing them (§10.2 item 7).
-    pub(crate) fn nkeys(self: &Rc<Self>) -> usize {
-        match &self.kind {
-            Kind::Plain { fields, .. } => fields.len(),
-            Kind::Patch {
-                base, key, field, ..
-            } => {
-                let removed = field.is_none() && base.get_field(key).is_some();
-                base.nkeys() - usize::from(removed)
-            }
-            Kind::Overlay(_) => self.field_keys().len(),
-            Kind::Substituted(s) => s.base.nkeys(),
-        }
-    }
-
-    /// The full field map. A lazy object builds it on first use.
-    pub(crate) fn fields(self: &Rc<Self>) -> Fields {
+    fn fields_now(self: &Rc<Self>) -> Fields {
         match &self.kind {
             Kind::Plain { fields, .. } => fields.clone(),
             Kind::Patch {
@@ -273,7 +259,7 @@ impl Obj {
                 let keys = self.field_keys();
                 let mut out = IndexMap::with_capacity(keys.len());
                 for k in keys.iter() {
-                    if let Some(s) = o.get_field(k) {
+                    if let Some(s) = self.get_field(k) {
                         out.insert(k.clone(), s);
                     }
                 }
@@ -288,7 +274,7 @@ impl Obj {
                 let keys = s.base.field_keys();
                 let mut out = IndexMap::with_capacity(keys.len());
                 for k in keys.iter() {
-                    if let Some(f) = s.get_field(k) {
+                    if let Some(f) = self.get_field(k) {
                         out.insert(k.clone(), f);
                     }
                 }
@@ -300,7 +286,7 @@ impl Obj {
     }
 
     /// §1.2: every field holds one resolved entry.
-    pub(crate) fn is_resolved(&self) -> bool {
+    fn is_resolved_now(&self) -> bool {
         if let Some(r) = self.res.get() {
             return r;
         }
@@ -323,7 +309,7 @@ impl Obj {
 
     /// The keys whose field is not a single resolved value (§10.2 item 5),
     /// without building a lazy object's field map.
-    pub(crate) fn unresolved_keys(&self) -> Rc<Vec<String>> {
+    fn unresolved_keys_now(&self) -> Rc<Vec<String>> {
         if let Some(u) = self.unres.borrow().as_ref() {
             return u.clone();
         }
@@ -364,7 +350,7 @@ impl Obj {
                         if !seen.insert(k.clone()) {
                             continue;
                         }
-                        if let Some(s) = o.get_field(k) {
+                        if let Some(s) = self.get_field(k) {
                             if !field_resolved(&s) {
                                 out.push(k.clone());
                             }
@@ -378,6 +364,193 @@ impl Obj {
         let out = Rc::new(out);
         *self.unres.borrow_mut() = Some(out.clone());
         out
+    }
+
+    // ---- accessors
+    //
+    // The objects a resolve builds nest: a chain of concatenations onto the
+    // field itself (`o = ${?o} {k = 1}` written N times) is an overlay over a
+    // §5.5 wrapper over an overlay, N deep. Each accessor below answers from
+    // its wrapped objects' answers, which it would ask for recursively, one
+    // native frame per level. Instead, [`warm`] first computes the answer of
+    // every wrapped object that has none yet, deepest first, with an explicit
+    // work list; each of them then finds its own wrapped objects' answers
+    // cached, and no call nests more than a constant number of frames.
+    // Patches are walked in a loop. Every answer is computed exactly as
+    // before, only in another order, so no value changes (theoretically: the
+    // answers are functions of the objects, which do not change once built,
+    // and an overlay a walk still extends drops its answers on each change).
+
+    /// §1.2 ignoresFallbacks.
+    pub(crate) fn flag(&self) -> bool {
+        if let Kind::Patch { base, .. } = &self.kind {
+            let mut b = base.clone();
+            loop {
+                let next = match &b.kind {
+                    Kind::Patch { base, .. } => base.clone(),
+                    _ => return b.flag_overlay(),
+                };
+                b = next;
+            }
+        }
+        self.flag_overlay()
+    }
+
+    fn flag_overlay(&self) -> bool {
+        if let Some(f) = self.flagc.get() {
+            return f;
+        }
+        warm(self, Ask::Flag);
+        let f = self.flag_now();
+        if matches!(self.kind, Kind::Overlay(_)) {
+            self.flagc.set(Some(f));
+        }
+        f
+    }
+
+    /// Key `k`'s field. The fields of the objects it depends on are
+    /// computed first, from a work list, in the order a recursive fold would
+    /// ask for them and no others: the work is that fold's (theoretically,
+    /// per field, the objects the fold reaches, each once, since each keeps
+    /// its answer), and the native stack does not grow with the nesting.
+    pub(crate) fn get_field(&self, k: &str) -> Option<Rc<Slot>> {
+        loop {
+            match self.try_field(k) {
+                Ok(f) => return f,
+                Err(first) => {
+                    let mut todo = vec![first];
+                    while let Some(o) = todo.last().cloned() {
+                        match o.try_field(k) {
+                            Ok(_) => {
+                                todo.pop();
+                            }
+                            Err(next) => todo.push(next),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The keys in order.
+    pub(crate) fn field_keys(self: &Rc<Self>) -> Rc<Vec<String>> {
+        warm(self, Ask::Keys);
+        self.field_keys_now()
+    }
+
+    /// The number of keys, without listing them (§10.2 item 7).
+    pub(crate) fn nkeys(self: &Rc<Self>) -> usize {
+        let mut o = self.clone();
+        let mut removed = 0;
+        loop {
+            let next = match &o.kind {
+                Kind::Plain { fields, .. } => return fields.len() - removed,
+                Kind::Overlay(_) => return o.field_keys().len() - removed,
+                Kind::Patch {
+                    base, key, field, ..
+                } => {
+                    if field.is_none() && base.get_field(key).is_some() {
+                        removed += 1;
+                    }
+                    base.clone()
+                }
+                Kind::Substituted(s) => s.base.clone(),
+            };
+            o = next;
+        }
+    }
+
+    /// The full field map. A lazy object builds it on first use.
+    pub(crate) fn fields(self: &Rc<Self>) -> Fields {
+        warm(self, Ask::Fields);
+        self.fields_now()
+    }
+
+    /// §1.2: every field holds one resolved entry.
+    pub(crate) fn is_resolved(&self) -> bool {
+        if let Some(r) = self.res.get() {
+            return r;
+        }
+        warm(self, Ask::Resolved);
+        self.is_resolved_now()
+    }
+
+    /// The keys whose field is not a single resolved value (§10.2 item 5),
+    /// without building a lazy object's field map.
+    pub(crate) fn unresolved_keys(&self) -> Rc<Vec<String>> {
+        if let Some(u) = self.unres.borrow().as_ref() {
+            return u.clone();
+        }
+        warm(self, Ask::Resolved);
+        self.unresolved_keys_now()
+    }
+
+    /// The keys whose stack carries ignored fallbacks (§5.5), without a
+    /// field map for a lazy object (§10.2 item 7).
+    pub(crate) fn carrying(self: &Rc<Self>) -> Rc<Vec<String>> {
+        if let Some(c) = self.carl.borrow().as_ref() {
+            return c.clone();
+        }
+        warm(self, Ask::Carrying);
+        self.carrying_now()
+    }
+
+    /// The objects whose answer to `ask` this one's answer asks for: a
+    /// patch's or a §5.5 wrapper's base, an overlay's layers (for its flag,
+    /// only its bottom layer). An overlay lists its keys, and builds its
+    /// field map, by walks of its own (item 6) that ask its layers key by
+    /// key, so for those it names none.
+    fn wrapped(&self, ask: Ask) -> Vec<Rc<Obj>> {
+        match (&self.kind, ask) {
+            (Kind::Plain { .. }, _) => Vec::new(),
+            (Kind::Patch { base, .. }, _) => vec![base.clone()],
+            (Kind::Overlay(o), Ask::Flag) => match o.set_flag {
+                Some(_) => Vec::new(),
+                None => o.layers.borrow().back().cloned().into_iter().collect(),
+            },
+            (Kind::Overlay(_), Ask::Keys | Ask::Fields) => Vec::new(),
+            (Kind::Overlay(o), _) => o.layers.borrow().iter().cloned().collect(),
+            (Kind::Substituted(_), Ask::Flag | Ask::Fields) => Vec::new(),
+            (Kind::Substituted(s), _) => vec![s.base.clone()],
+        }
+    }
+
+    /// Whether `ask` is answered without asking a wrapped object.
+    fn answered(&self, ask: Ask) -> bool {
+        match (&self.kind, ask) {
+            (Kind::Plain { .. }, _) => true,
+            (_, Ask::Resolved) => self.res.get().is_some() && self.unres.borrow().is_some(),
+            (_, Ask::Carrying) => self.carl.borrow().is_some(),
+            (Kind::Overlay(o), Ask::Flag) => o.set_flag.is_some() || self.flagc.get().is_some(),
+            (Kind::Substituted(_), Ask::Flag) => true,
+            (Kind::Overlay(o), Ask::Keys) => o.keys.borrow().is_some(),
+            (Kind::Patch { keys, .. }, Ask::Keys) => keys.borrow().is_some(),
+            (Kind::Overlay(o), Ask::Fields) => o.fields.borrow().is_some(),
+            (Kind::Patch { fields, .. }, Ask::Fields) => fields.borrow().is_some(),
+            (Kind::Substituted(s), Ask::Fields) => s.fields.borrow().is_some(),
+            _ => false,
+        }
+    }
+
+    fn answer(self: &Rc<Self>, ask: Ask) {
+        match ask {
+            Ask::Flag => {
+                self.flag();
+            }
+            Ask::Keys => {
+                self.field_keys();
+            }
+            Ask::Fields => {
+                self.fields();
+            }
+            Ask::Resolved => {
+                self.is_resolved();
+                self.unresolved_keys();
+            }
+            Ask::Carrying => {
+                self.carrying();
+            }
+        }
     }
 
     /// §5.5: flagged, or a child stack carries ignored fallbacks.
@@ -395,7 +568,7 @@ impl Obj {
 
     /// The keys whose stack carries ignored fallbacks (§5.5), without a
     /// field map for a lazy object (§10.2 item 7).
-    pub(crate) fn carrying(self: &Rc<Self>) -> Rc<Vec<String>> {
+    fn carrying_now(self: &Rc<Self>) -> Rc<Vec<String>> {
         if let Some(c) = self.carl.borrow().as_ref() {
             return c.clone();
         }
@@ -449,7 +622,7 @@ impl Obj {
                     }
                 }
                 cand.into_iter()
-                    .filter(|k| o.get_field(k).is_some_and(|s| carries_stack(&s.stack)))
+                    .filter(|k| self.get_field(k).is_some_and(|s| carries_stack(&s.stack)))
                     .collect()
             }
             Kind::Substituted(_) => Vec::new(),
@@ -481,6 +654,7 @@ impl Obj {
     }
 
     fn changed(&self) {
+        self.flagc.set(None);
         self.res.set(None);
         self.car.set(None);
         self.inert.set(None);
@@ -519,13 +693,99 @@ impl Obj {
     }
 }
 
+/// A wrapped object's field of the key asked, or the object that must
+/// compute it first ([`known_field`]).
+type Field = Result<Option<Rc<Slot>>, Rc<Obj>>;
+
+/// Gives a wrapped object's [`Field`].
+type KnownField<'a> = dyn FnMut(&Rc<Obj>) -> Field + 'a;
+
+/// `o`'s field of `k` if it is known without computing anything, else the
+/// object (`o`, or the first below its patches) that must compute it.
+fn known_field(o: &Rc<Obj>, k: &str) -> Field {
+    let mut o = o.clone();
+    loop {
+        let next = match &o.kind {
+            Kind::Plain { fields, .. } => return Ok(fields.get(k).cloned()),
+            Kind::Patch {
+                base, key, field, ..
+            } => {
+                if k == key {
+                    return Ok(field.clone());
+                }
+                base.clone()
+            }
+            Kind::Overlay(ov) => {
+                if let Some(f) = ov.fields.borrow().as_ref() {
+                    return Ok(f.get(k).cloned());
+                }
+                if let Some(hit) = ov.cache.borrow().get(k) {
+                    return Ok(hit.clone());
+                }
+                return Err(o.clone());
+            }
+            Kind::Substituted(sb) => {
+                if let Some(f) = sb.fields.borrow().as_ref() {
+                    return Ok(f.get(k).cloned());
+                }
+                if let Some(hit) = sb.cache.borrow().get(k) {
+                    return Ok(hit.clone());
+                }
+                return Err(o.clone());
+            }
+        };
+        o = next;
+    }
+}
+
+/// What an accessor asks of an object (see [`warm`]).
+#[derive(Clone, Copy)]
+enum Ask {
+    Flag,
+    Keys,
+    Fields,
+    Resolved,
+    Carrying,
+}
+
+/// Answer `ask` for every object `this` wraps, at any depth, that has no
+/// answer yet, deepest first, without recursion: afterwards `this`'s own
+/// answer asks only for answers already kept.
+fn warm(this: &Obj, ask: Ask) {
+    if this.answered(ask) {
+        return;
+    }
+    let mut order: Vec<Rc<Obj>> = Vec::new();
+    let mut seen: HashSet<usize> = HashSet::new();
+    let mut todo: Vec<(Rc<Obj>, bool)> =
+        this.wrapped(ask).into_iter().map(|o| (o, false)).collect();
+    while let Some((o, done)) = todo.pop() {
+        if done {
+            order.push(o);
+            continue;
+        }
+        if o.answered(ask) || !seen.insert(addr(&o)) {
+            continue;
+        }
+        let below = o.wrapped(ask);
+        todo.push((o, true));
+        todo.extend(below.into_iter().map(|b| (b, false)));
+    }
+    for o in &order {
+        o.answer(ask);
+    }
+}
+
 impl Overlay {
-    fn get_field(&self, k: &str) -> Option<Rc<Slot>> {
+    /// Key `k`'s field, kept once computed. `layer_field` gives a layer's
+    /// field of `k`, or names the layer whose field is not known yet (then
+    /// nothing is kept, and this is asked again once it is).
+    fn fold_field(&self, k: &str, layer_field: &mut KnownField<'_>) -> Field {
         if let Some(f) = self.fields.borrow().as_ref() {
-            return f.get(k).cloned();
+            return Ok(f.get(k).cloned());
         }
         if let Some(hit) = self.cache.borrow().get(k) {
-            return hit.clone();
+            return Ok(hit.clone());
         }
         let layers: Vec<Rc<Obj>> = self.layers.borrow().iter().cloned().collect();
         let r = if self.chain.get() {
@@ -536,7 +796,7 @@ impl Overlay {
             // item 9's skip judged against the joining object's entries only.
             let mut found: Vec<Rc<Slot>> = Vec::new();
             for layer in &layers {
-                if let Some(f) = layer.get_field(k) {
+                if let Some(f) = layer_field(layer)? {
                     let stop = stack_ignores_fallbacks(&f.stack);
                     found.push(f);
                     if stop {
@@ -555,7 +815,7 @@ impl Overlay {
             let mut seen: HashSet<usize> = HashSet::new();
             let mut kept = false;
             for layer in &layers {
-                let Some(f) = layer.get_field(k) else {
+                let Some(f) = layer_field(layer)? else {
                     continue;
                 };
                 let fs = &f.stack;
@@ -587,7 +847,7 @@ impl Overlay {
             })
         };
         self.cache.borrow_mut().insert(k.to_string(), r.clone());
-        r
+        Ok(r)
     }
 }
 
@@ -702,15 +962,20 @@ fn overlay_keys(this: &Rc<Obj>) -> Rc<Vec<String>> {
 }
 
 impl Substituted {
-    fn get_field(&self, k: &str) -> Option<Rc<Slot>> {
+    /// Key `k`'s field, kept once computed; as [`Overlay::fold_field`],
+    /// `base_field` gives the base's field or names the base when it is not
+    /// known yet.
+    fn field_with(&self, k: &str, base_field: &mut KnownField<'_>) -> Field {
         if let Some(f) = self.fields.borrow().as_ref() {
-            return f.get(k).cloned();
+            return Ok(f.get(k).cloned());
         }
         if let Some(hit) = self.cache.borrow().get(k) {
-            return Some(hit.clone());
+            return Ok(hit.clone());
         }
-        // A miss is not recorded: the base answers it again.
-        let mut f = self.base.get_field(k)?;
+        let Some(mut f) = base_field(&self.base)? else {
+            self.cache.borrow_mut().insert(k.to_string(), None);
+            return Ok(None);
+        };
         let top = &f.stack[0];
         if f.stack.len() == 1 && top.is_obj() {
             let top = top.as_obj().expect("an object").clone();
@@ -743,8 +1008,10 @@ impl Substituted {
             });
             f = Slot::new(Rc::new(vec![Val::Subst(r)]), f.path.clone(), true);
         }
-        self.cache.borrow_mut().insert(k.to_string(), f.clone());
-        Some(f)
+        self.cache
+            .borrow_mut()
+            .insert(k.to_string(), Some(f.clone()));
+        Ok(Some(f))
     }
 }
 

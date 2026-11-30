@@ -11,8 +11,8 @@
 //!   objects and the merge and join rules (§1.3, §2.1, §5.5, §10.2).
 //! - [`views`]: look-back views (§4); [`memo`]: the memo journal (§5).
 //! - [`resolve`]: walking stacks, lookup, cycles (§3, §6, §7.2, §8.2).
-//! - [`task`]: recursion on the heap, so no document exhausts a thread's
-//!   stack.
+//! - [`task`]: the resolver's recursion on the heap, so a chain of
+//!   look-backs nests on no thread's stack.
 //! - [`convert`]: translation to and from the public value types, at this
 //!   boundary only.
 
