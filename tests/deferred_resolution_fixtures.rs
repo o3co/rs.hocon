@@ -1833,13 +1833,17 @@ fn absent_known_gap_is_unpublished_until_on_disk() {
     assert!(!present.unpublished.contains(&"dr63"));
     assert_eq!(present.unpublished.len(), SCENARIO_KNOWN_GAPS.len() - 1);
 
-    // The scenario on disk passes (here, without the padding): the listed
-    // gap fails the run.
+    // The scenario on disk passes (here, without the padding, its YAML json
+    // too): the listed gap fails the run.
+    let path = yaml.join("dr63-number-string-trailing-space.yaml");
     std::fs::write(
-        yaml.join("dr63-number-string-trailing-space.yaml"),
-        DR63.replace("a = \"1.0 \"", "a = \"1.0\""),
+        &path,
+        DR63.replace("a = \"1.0 \"", "a = \"1.0\"")
+            .replace(r#"{"a":"1.0 "}"#, r#"{"a":"1.0"}"#),
     )
     .unwrap();
+    let result = run_scenario("dr63", &path, &expected);
+    assert!(result.is_ok(), "{:?}", result);
     let passing = run_corpus(&yaml, &expected, SCENARIO_KNOWN_GAPS);
     assert_eq!(passing.failed, ["dr63"]);
     assert!(passing.known_gaps.is_empty());
@@ -1848,14 +1852,14 @@ fn absent_known_gap_is_unpublished_until_on_disk() {
 /// A synthetic success scenario `dr99-tree` resolving `hocon` with
 /// allowUnresolved, with this YAML `json` and `isResolved` (each if given),
 /// and with this Lightbend -expected.json (if given), run alone and under a
-/// known gap of `JsonMismatch`.
+/// known gap of `JsonMismatch`, and its own result.
 fn tree_case(
     name: &str,
     hocon: &str,
     json: Option<&str>,
     is_resolved: Option<bool>,
     lightbend: Option<&str>,
-) -> (Tally, Tally) {
+) -> (Tally, Tally, Result<(), Failure>) {
     let mut extra = String::new();
     if let Some(r) = is_resolved {
         extra += &format!("  isResolved: {}\n", r);
@@ -1880,6 +1884,7 @@ fn tree_case(
     (
         run_corpus(&yaml, &expected, &[]),
         run_corpus(&yaml, &expected, JSON_GAP),
+        run_scenario("dr99", &yaml.join("dr99-tree.yaml"), &expected),
     )
 }
 
@@ -2042,7 +2047,7 @@ fn tree_comparison() {
         ),
     ];
     for (name, hocon, json, is_resolved, lightbend, want) in cases {
-        let (alone, under_gap) = tree_case(name, hocon, *json, *is_resolved, *lightbend);
+        let (alone, under_gap, _) = tree_case(name, hocon, *json, *is_resolved, *lightbend);
         match want {
             Want::Pass => {
                 assert_eq!(alone.passed, ["dr99"], "{}", name);
@@ -2064,7 +2069,7 @@ fn tree_comparison() {
     // A tree on an unresolved result with isResolved: true stated: both the
     // isResolved and the tree comparison fail, so a JSON gap alone does not
     // accept it.
-    let (alone, under_gap) = tree_case(
+    let (alone, under_gap, result) = tree_case(
         "unresolved-isresolved-true",
         UNRESOLVED,
         None,
@@ -2073,6 +2078,26 @@ fn tree_comparison() {
     );
     assert_eq!(alone.failed, ["dr99"]);
     assert_eq!(under_gap.failed, ["dr99"]);
+    match result {
+        Err(Failure::Several(all)) => assert!(
+            matches!(
+                all.as_slice(),
+                [
+                    Failure::IsResolved {
+                        got: false,
+                        want: true
+                    },
+                    Failure::JsonMismatch(_)
+                ]
+            ),
+            "{:?}",
+            all
+        ),
+        other => panic!(
+            "want isResolved and the tree comparison to fail: {:?}",
+            other
+        ),
+    }
 }
 
 /// The Lightbend file is found by the whole scenario stem.
