@@ -994,6 +994,9 @@ fn execute_step(
                     artefacts.insert(step.r#as.clone(), sub);
                     None
                 }
+                // A null there is Lightbend's ConfigException.Null, not
+                // WrongType: in no category, as in `is_type_error`.
+                Err(e) if is_null(&base, path) => Some(StepError::uncategorized(e.to_string())),
                 Err(e) => Some(StepError::getter(&e)),
             }
         }
@@ -1392,14 +1395,21 @@ fn check_reader(id: &str, cfg: &Config, path: &str, via: Via, want: &Want) -> Re
 /// fixture-conventions, "Getter assertions") when the getter says so
 /// (`expected <type>`; today rs.hocon says "key not found", rs#218).
 fn is_type_error(cfg: &Config, path: &str, e: &hocon::ConfigError) -> bool {
-    if e.is_not_resolved() {
+    if e.is_not_resolved() || is_null(cfg, path) {
         return false;
     }
     match cfg.get(path) {
-        Some(HoconValue::Scalar(sv)) => sv.value_type != ScalarType::Null,
         Some(_) => true,
         None => e.message.starts_with("expected "),
     }
+}
+
+/// Whether the value at `path` is a null.
+fn is_null(cfg: &Config, path: &str) -> bool {
+    matches!(
+        cfg.get(path),
+        Some(HoconValue::Scalar(sv)) if sv.value_type == ScalarType::Null
+    )
 }
 
 /// The text of the scenario's Lightbend `<stem>-expected.json` in `dir`
@@ -2479,6 +2489,27 @@ fn category_case(name: &str, hocon: &str, category: &str) -> bool {
     let tally = run_corpus(&yaml, &expected, &[]);
     assert!(tally.failed.len() + tally.passed.len() == 1, "{:?}", tally);
     !tally.passed.is_empty()
+}
+
+/// An `extract` of a value of another type is a TypeError; of a null, which
+/// Lightbend raises as ConfigException.Null, it is in no category.
+#[test]
+fn extract_of_a_null_is_no_type_error() {
+    let run = |name: &str, hocon: &str| {
+        let scenario = format!(
+            "description: an extract self-check\n\
+             sources:\n  receiver:\n    parseString: |\n      {}\n\
+             build:\n  - {{ op: take, source: receiver, as: r0 }}\n  \
+             - {{ op: extract, this: r0, path: a, as: result }}\n\
+             expect:\n  outcome: error\n  errorAt: 1\n  errorCategory: TypeError\n",
+            hocon
+        );
+        let (yaml, expected) = corpus_dir(&format!("extract-{}", name));
+        std::fs::write(yaml.join("dr95-extract.yaml"), scenario).unwrap();
+        run_corpus(&yaml, &expected, &[])
+    };
+    assert_eq!(run("string", "a = x").passed, ["dr95"]);
+    assert_eq!(run("null", "a = null").failed, ["dr95"]);
 }
 
 /// An error matches its scenario's category exactly: each error rs.hocon
