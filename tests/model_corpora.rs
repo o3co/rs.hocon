@@ -612,8 +612,17 @@ fn kept_weight(v: &HoconValue) -> i64 {
 fn root(cfg: &Config) -> HoconValue {
     let mut m = indexmap::IndexMap::new();
     for k in cfg.keys() {
+        // `get` reads a path: a key that is not a plain word is quoted.
+        let plain_key = !k.is_empty()
+            && k.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        let path = if plain_key {
+            k.to_string()
+        } else {
+            serde_json::to_string(k).unwrap()
+        };
         let v = cfg
-            .get(k)
+            .get(&path)
             .unwrap_or_else(|| panic!("top-level key {k:?} not found by its own name"));
         m.insert(k.to_string(), v.clone());
     }
@@ -822,9 +831,13 @@ fn record_failures(rec: &Record, budget: Duration, run: ModeRun) -> Vec<Failure>
             .expect("spawn a mode thread");
         match rx.recv_timeout(budget) {
             Ok(f) => out.extend(f),
-            Err(_) => out.push(Failure {
+            Err(mpsc::RecvTimeoutError::Timeout) => out.push(Failure {
                 kind: Kind::Timeout,
                 detail: format!("{mode}: still running after {budget:?}"),
+            }),
+            Err(mpsc::RecvTimeoutError::Disconnected) => out.push(Failure {
+                kind: Kind::Other,
+                detail: format!("{mode}: the mode thread ended without a result"),
             }),
         }
     }
@@ -1311,6 +1324,43 @@ fn model_corpora_guards_checks_and_gaps() {
     assert_eq!(
         kinds(&record_failures(&unres, BUDGET, mode_failures)),
         "StepError, IsResolved, Getter, KeptForm"
+    );
+
+    // The kept form and its weight as the corpora encode them (an object 1 +
+    // its fields, a list 1 + its items, a scalar 1 + 16-byte runs of its text): a kept substitution is
+    // {"$subst": "${b}"} (optional "${?b}" is kept only where the model keeps
+    // it), a kept concatenation (rs.hocon keeps no pieces) is "$other", and
+    // a key starting with "$" gets one more.
+    let kept = |doc: &str| {
+        let cfg = hocon::parse_string_with_options(
+            doc,
+            ParseOptions::defaults().with_resolve_substitutions(false),
+        )
+        .and_then(|c| {
+            c.resolve(
+                ResolveOptions::defaults()
+                    .with_use_system_environment(false)
+                    .with_allow_unresolved(true),
+            )
+        })
+        .unwrap();
+        (
+            show(&kept_form(&root(&cfg))),
+            kept_weight(&root(&cfg)),
+            show(&plain(&root(&cfg))),
+        )
+    };
+    assert_eq!(kept("a = ${b}\n").0, r#"{"a":{"$subst":"${b}"}}"#);
+    assert_eq!(kept("a = ${b}\n").1, 2);
+    assert_eq!(
+        kept("a = ${b} x\n").0,
+        r#"{"a":{"$other":"concatenation, pieces not kept"}}"#
+    );
+    assert_eq!(kept("\"$k\" = 1\n\"x.y\" = 2\n").0, r#"{"$$k":1,"x.y":2}"#);
+    assert_eq!(kept("\"$k\" = 1\n\"x.y\" = 2\n").2, r#"{"$k":1,"x.y":2}"#);
+    assert_eq!(
+        kept("a = [1, \"0123456789abcdef\"]\n").1,
+        1 + (1 + 1 + (1 + 16 / 16))
     );
 
     // A mode past the budget fails the record; a panic is of no gap's kind.
