@@ -10,6 +10,15 @@
 //!
 //! Each scenario YAML in tests/testdata/hocon/deferred-resolution/ is driven
 //! through the public hocon API and compared against Lightbend ground truth.
+//!
+//! A success scenario's tree is compared with its Lightbend
+//! `<stem>-expected.json` (the whole scenario file stem) when xx.hocon
+//! generated one, else with its YAML `json` (xx.hocon
+//! docs/fixture-conventions.md, "Per-impl test runner contract"). A resolved
+//! success scenario with neither, or with both and they differ, is a fault of
+//! the fixture ([`Failure::Other`], which no known gap matches); an expected
+//! tree on an unresolved result is a [`Failure::JsonMismatch`] unless the
+//! scenario states `isResolved: false`.
 
 mod common;
 #[path = "common/fixtures.rs"]
@@ -604,7 +613,7 @@ fn run_scenario(id: &str, yaml_path: &Path, expected_dir: &Path) -> Result<(), F
             &artefacts,
             &final_name,
             &step_errors,
-            expected_dir,
+            read_lightbend_json(expected_dir, yaml_path)?.as_deref(),
         ),
         "error" => validate_error(id, &sc.expect, &step_errors),
         other => Err(format!("unknown expect.outcome {:?}", other).into()),
@@ -805,7 +814,7 @@ fn validate_success(
     artefacts: &HashMap<String, Config>,
     final_name: &str,
     step_errors: &[Option<String>],
-    expected_dir: &Path,
+    lightbend: Option<&str>,
 ) -> Result<(), Failure> {
     for (i, e) in step_errors.iter().enumerate() {
         if let Some(msg) = e {
@@ -833,33 +842,8 @@ fn validate_success(
         }
     }
 
-    // JSON comparison vs Lightbend ground truth. Skipped for a scenario that
-    // wants the config unresolved: it has no expected JSON (its Lightbend
-    // render is a .txt), and the isResolved failure above already reports it.
-    if cfg.is_resolved() && expect.is_resolved != Some(false) {
-        let actual_json = hocon::_render_json_for_test(cfg);
-        // Try expected file first, then fall back to in-YAML hint.
-        let expected_path = find_expected_json(expected_dir, id)?;
-        if let Some(path) = expected_path {
-            let expected_raw =
-                std::fs::read_to_string(&path).map_err(|e| format!("read expected JSON: {}", e))?;
-            if !json_equal(&expected_raw, &actual_json)? {
-                failures.push(Failure::JsonMismatch(format!(
-                    "JSON mismatch\n want: {}\n got:  {}",
-                    expected_raw.trim(),
-                    actual_json
-                )));
-            }
-        } else if let Some(ref hint) = expect.json {
-            // Fall back to in-YAML hint.
-            if !json_equal(hint, &actual_json)? {
-                failures.push(Failure::JsonMismatch(format!(
-                    "in-YAML JSON mismatch\n want: {}\n got:  {}",
-                    hint, actual_json
-                )));
-            }
-        }
-    }
+    // The tree comparison (Lightbend's -expected.json, else the YAML json).
+    failures.extend(tree_failure(expect, cfg, lightbend));
 
     // Getter assertions.
     for g in &expect.getter {
@@ -1248,30 +1232,96 @@ fn is_type_error(cfg: &Config, path: &str, e: &hocon::ConfigError) -> bool {
     value.is_some() && !is_null && !e.is_not_resolved()
 }
 
-fn find_expected_json(dir: &Path, id: &str) -> Result<Option<PathBuf>, String> {
-    if !dir.exists() {
-        return Ok(None);
+/// The text of the scenario's Lightbend `<stem>-expected.json` in `dir`
+/// (the scenario file name without `.yaml`, matched whole, so `dr98-a` does
+/// not pick up `dr98-a-b`'s), or `None` when xx.hocon generated none.
+fn read_lightbend_json(dir: &Path, yaml_path: &Path) -> Result<Option<String>, String> {
+    let stem = yaml_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| format!("no file stem: {}", yaml_path.display()))?;
+    let path = dir.join(format!("{}-expected.json", stem));
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("read {}: {}", path.display(), e)),
     }
-    let entries =
-        std::fs::read_dir(dir).map_err(|e| format!("read_dir {}: {}", dir.display(), e))?;
-    for entry in entries.filter_map(|e| e.ok()) {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with(&format!("{}-", id)) && name.ends_with("-expected.json") {
-            return Ok(Some(entry.path()));
-        }
-    }
-    Ok(None)
 }
 
-/// Structural equality of two JSON texts. Text that does not parse is an
-/// error, not a mismatch, so it can never pass as a known gap's JSON mismatch.
-fn json_equal(want: &str, got: &str) -> Result<bool, String> {
-    let parse = |label: &str, text: &str| {
-        serde_json::from_str::<serde_json::Value>(text)
-            .map_err(|e| format!("{} JSON does not parse: {}\n {}", label, e, text))
+/// A JSON text as a value. Text that does not parse is a [`Failure::Other`],
+/// not a mismatch, so it can never pass as a known gap's JSON mismatch.
+/// `serde_json::Value` equality keeps types and keys: the string `"1.5"` is
+/// not the number `1.5`, and a null-valued key is not a missing one.
+fn parse_json(label: &str, text: &str) -> Result<serde_json::Value, Failure> {
+    serde_json::from_str(text)
+        .map_err(|e| Failure::Other(format!("{} does not parse: {}\n {}", label, e, text)))
+}
+
+/// The tree a success scenario expects: `lightbend` (the text of its
+/// Lightbend -expected.json) when xx.hocon generated one, else the YAML
+/// `json`, or `None` when there is neither. Both, with different values, is
+/// a fault of the fixture ([`Failure::Other`]).
+fn expected_tree(
+    expect: &Expect,
+    lightbend: Option<&str>,
+) -> Result<Option<serde_json::Value>, Failure> {
+    let from_yaml = match expect.json.as_deref() {
+        Some(text) => Some(parse_json("the YAML json", text)?),
+        None => None,
     };
-    Ok(parse("expected", want)? == parse("rendered", got)?)
+    let Some(text) = lightbend else {
+        return Ok(from_yaml);
+    };
+    let from_file = parse_json("Lightbend's -expected.json", text)?;
+    match from_yaml {
+        Some(yaml) if yaml != from_file => Err(Failure::Other(format!(
+            "the fixture disagrees with itself (fix it in xx.hocon): Lightbend -expected.json \
+             is {}, expect.json is {}",
+            from_file, yaml
+        ))),
+        _ => Ok(Some(from_file)),
+    }
+}
+
+/// The tree comparison of a success scenario's result (xx.hocon
+/// docs/fixture-conventions.md, "Per-impl test runner contract"), mirroring
+/// ts.hocon#272 and go.hocon#251. None when the scenario states
+/// `isResolved: false`. A resolved result with no expected tree, or a broken
+/// expectation, is a fault of the fixture ([`Failure::Other`]). An unresolved
+/// result where a tree is expected (whether or not the scenario says
+/// `isResolved: true`), or a resolved tree that differs, is a
+/// [`Failure::JsonMismatch`].
+fn tree_failure(expect: &Expect, cfg: &Config, lightbend: Option<&str>) -> Option<Failure> {
+    if expect.is_resolved == Some(false) {
+        return None;
+    }
+    let want = match expected_tree(expect, lightbend) {
+        Ok(want) => want,
+        Err(fault) => return Some(fault),
+    };
+    match want {
+        None if cfg.is_resolved() => Some(Failure::Other(
+            "a resolved success scenario with no Lightbend -expected.json and no YAML json: \
+             nothing checks its tree"
+                .to_owned(),
+        )),
+        None => None,
+        Some(want) if !cfg.is_resolved() => Some(Failure::JsonMismatch(format!(
+            "a tree is expected, but the config is unresolved\n want: {}",
+            want
+        ))),
+        Some(want) => {
+            let rendered = hocon::_render_json_for_test(cfg);
+            match parse_json("the rendered JSON", &rendered) {
+                Err(fault) => Some(fault),
+                Ok(got) if got != want => Some(Failure::JsonMismatch(format!(
+                    "JSON mismatch\n want: {}\n got:  {}",
+                    want, rendered
+                ))),
+                Ok(_) => None,
+            }
+        }
+    }
 }
 
 /// A gap kind matches only its own failure: another kind, another category,
@@ -1631,6 +1681,7 @@ build:
 expect:
   outcome: success
   isResolved: true
+  json: '{"a":"1.0 "}'
   getter:
     - { path: "a", expectInt: 1 }
     - { path: "a", expectDouble: 1.0 }
@@ -1782,14 +1833,284 @@ fn absent_known_gap_is_unpublished_until_on_disk() {
     assert!(!present.unpublished.contains(&"dr63"));
     assert_eq!(present.unpublished.len(), SCENARIO_KNOWN_GAPS.len() - 1);
 
-    // The scenario on disk passes (here, without the padding): the listed
-    // gap fails the run.
+    // The scenario on disk passes (here, without the padding, its YAML json
+    // too): the listed gap fails the run.
+    let path = yaml.join("dr63-number-string-trailing-space.yaml");
     std::fs::write(
-        yaml.join("dr63-number-string-trailing-space.yaml"),
-        DR63.replace("a = \"1.0 \"", "a = \"1.0\""),
+        &path,
+        DR63.replace("a = \"1.0 \"", "a = \"1.0\"")
+            .replace(r#"{"a":"1.0 "}"#, r#"{"a":"1.0"}"#),
     )
     .unwrap();
+    let result = run_scenario("dr63", &path, &expected);
+    assert!(result.is_ok(), "{:?}", result);
     let passing = run_corpus(&yaml, &expected, SCENARIO_KNOWN_GAPS);
     assert_eq!(passing.failed, ["dr63"]);
     assert!(passing.known_gaps.is_empty());
+}
+
+/// A synthetic success scenario `dr99-tree` resolving `hocon` with
+/// allowUnresolved, with this YAML `json` and `isResolved` (each if given),
+/// and with this Lightbend -expected.json (if given), run alone and under a
+/// known gap of `JsonMismatch`, and its own result.
+fn tree_case(
+    name: &str,
+    hocon: &str,
+    json: Option<&str>,
+    is_resolved: Option<bool>,
+    lightbend: Option<&str>,
+) -> (Tally, Tally, Result<(), Failure>) {
+    let mut extra = String::new();
+    if let Some(r) = is_resolved {
+        extra += &format!("  isResolved: {}\n", r);
+    }
+    if let Some(j) = json {
+        extra += &format!("  json: '{}'\n", j);
+    }
+    let scenario = format!(
+        "description: a tree-comparison self-check\n\
+         sources:\n  receiver:\n    parseString: |\n      {}\n\
+         build:\n  - {{ op: take, source: receiver, as: r0 }}\n  \
+         - {{ op: resolve, this: r0, allowUnresolved: true, useSystemEnvironment: false, as: result }}\n\
+         expect:\n  outcome: success\n{}",
+        hocon, extra
+    );
+    let (yaml, expected) = corpus_dir(&format!("tree-{}", name));
+    std::fs::write(yaml.join("dr99-tree.yaml"), scenario).unwrap();
+    if let Some(text) = lightbend {
+        std::fs::write(expected.join("dr99-tree-expected.json"), text).unwrap();
+    }
+    const JSON_GAP: &[GapEntry] = &[("dr99", &[GapKind::JsonMismatch], "a stand-in")];
+    (
+        run_corpus(&yaml, &expected, &[]),
+        run_corpus(&yaml, &expected, JSON_GAP),
+        run_scenario("dr99", &yaml.join("dr99-tree.yaml"), &expected),
+    )
+}
+
+/// The tree comparison, mirroring ts.hocon#272's and go.hocon#251's synthetic
+/// cases: the Lightbend file when xx.hocon generated one, else the YAML json;
+/// both must agree; a resolved scenario with neither fails; a scenario that
+/// wants its result unresolved is not compared; an unresolved result where a
+/// tree is expected fails the comparison; the comparison keeps types and
+/// keys. A JSON mismatch is what a `JsonMismatch` gap accepts; a fixture
+/// fault no gap accepts.
+#[test]
+fn tree_comparison() {
+    const RESOLVED: &str = "a = \"1.0\"";
+    const UNRESOLVED: &str = "a = ${m}";
+    #[derive(Debug, PartialEq)]
+    enum Want {
+        Pass,
+        Mismatch,
+        Fault,
+    }
+    /// (name, HOCON, YAML json, isResolved, Lightbend file, outcome).
+    type Case = (
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        Option<bool>,
+        Option<&'static str>,
+        Want,
+    );
+    let cases: &[Case] = &[
+        (
+            "file-matching",
+            RESOLVED,
+            None,
+            None,
+            Some(r#"{"a": "1.0"}"#),
+            Want::Pass,
+        ),
+        (
+            "file-differing",
+            RESOLVED,
+            None,
+            None,
+            Some(r#"{"a": "2.0"}"#),
+            Want::Mismatch,
+        ),
+        (
+            "yaml-matching",
+            RESOLVED,
+            Some(r#"{"a": "1.0"}"#),
+            None,
+            None,
+            Want::Pass,
+        ),
+        (
+            "yaml-differing",
+            RESOLVED,
+            Some(r#"{"a": "2.0"}"#),
+            None,
+            None,
+            Want::Mismatch,
+        ),
+        (
+            "both-equal-as-values",
+            RESOLVED,
+            Some(r#"{"a":"1.0"}"#),
+            None,
+            Some("{\n  \"a\" : \"1.0\"\n}\n"),
+            Want::Pass,
+        ),
+        (
+            "both-differing",
+            RESOLVED,
+            Some(r#"{"a": "1.0"}"#),
+            None,
+            Some(r#"{"a": "1"}"#),
+            Want::Fault,
+        ),
+        ("neither-resolved", RESOLVED, None, None, None, Want::Fault),
+        (
+            "neither-unresolved",
+            UNRESOLVED,
+            None,
+            None,
+            None,
+            Want::Pass,
+        ),
+        (
+            "wants-unresolved",
+            UNRESOLVED,
+            None,
+            Some(false),
+            None,
+            Want::Pass,
+        ),
+        (
+            "wants-unresolved-with-a-file",
+            UNRESOLVED,
+            None,
+            Some(false),
+            Some(r#"{"a": "x"}"#),
+            Want::Pass,
+        ),
+        (
+            "unresolved-with-a-file",
+            UNRESOLVED,
+            None,
+            None,
+            Some(r#"{"a": "x"}"#),
+            Want::Mismatch,
+        ),
+        (
+            "unresolved-with-a-yaml-json",
+            UNRESOLVED,
+            Some(r#"{"a": "x"}"#),
+            None,
+            None,
+            Want::Mismatch,
+        ),
+        (
+            "invalid-file",
+            RESOLVED,
+            None,
+            None,
+            Some(r#"{"a":"#),
+            Want::Fault,
+        ),
+        // The comparison keeps JSON types and key presence.
+        (
+            "number-for-a-number-string",
+            "a = \"1.5\"",
+            None,
+            None,
+            Some(r#"{"a": 1.5}"#),
+            Want::Mismatch,
+        ),
+        (
+            "bool-for-a-number",
+            "a = 1",
+            None,
+            None,
+            Some(r#"{"a": true}"#),
+            Want::Mismatch,
+        ),
+        (
+            "null-for-a-missing-key",
+            RESOLVED,
+            None,
+            None,
+            Some(r#"{"a": "1.0", "b": null}"#),
+            Want::Mismatch,
+        ),
+        (
+            "both-a-string-and-a-number",
+            "a = \"1\"",
+            Some(r#"{"a": "1"}"#),
+            None,
+            Some(r#"{"a": 1}"#),
+            Want::Fault,
+        ),
+    ];
+    for (name, hocon, json, is_resolved, lightbend, want) in cases {
+        let (alone, under_gap, _) = tree_case(name, hocon, *json, *is_resolved, *lightbend);
+        match want {
+            Want::Pass => {
+                assert_eq!(alone.passed, ["dr99"], "{}", name);
+                // A listed gap that passes fails the run.
+                assert_eq!(under_gap.failed, ["dr99"], "{}", name);
+            }
+            Want::Mismatch => {
+                assert_eq!(alone.failed, ["dr99"], "{}", name);
+                assert_eq!(under_gap.known_gaps, ["dr99"], "{}", name);
+            }
+            Want::Fault => {
+                assert_eq!(alone.failed, ["dr99"], "{}", name);
+                assert_eq!(under_gap.failed, ["dr99"], "{}", name);
+                assert!(under_gap.known_gaps.is_empty(), "{}", name);
+            }
+        }
+    }
+
+    // A tree on an unresolved result with isResolved: true stated: both the
+    // isResolved and the tree comparison fail, so a JSON gap alone does not
+    // accept it.
+    let (alone, under_gap, result) = tree_case(
+        "unresolved-isresolved-true",
+        UNRESOLVED,
+        None,
+        Some(true),
+        Some(r#"{"a": "x"}"#),
+    );
+    assert_eq!(alone.failed, ["dr99"]);
+    assert_eq!(under_gap.failed, ["dr99"]);
+    match result {
+        Err(Failure::Several(all)) => assert!(
+            matches!(
+                all.as_slice(),
+                [
+                    Failure::IsResolved {
+                        got: false,
+                        want: true
+                    },
+                    Failure::JsonMismatch(_)
+                ]
+            ),
+            "{:?}",
+            all
+        ),
+        other => panic!(
+            "want isResolved and the tree comparison to fail: {:?}",
+            other
+        ),
+    }
+}
+
+/// The Lightbend file is found by the whole scenario stem.
+#[test]
+fn lightbend_file_by_the_whole_stem() {
+    let (_, expected) = corpus_dir("stem");
+    std::fs::write(expected.join("dr98-a-b-expected.json"), "{}").unwrap();
+    assert_eq!(
+        read_lightbend_json(&expected, Path::new("x/dr98-a.yaml")),
+        Ok(None)
+    );
+    assert_eq!(
+        read_lightbend_json(&expected, Path::new("x/dr98-a-b.yaml")),
+        Ok(Some("{}".to_owned()))
+    );
 }
