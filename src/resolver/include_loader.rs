@@ -2,9 +2,7 @@ use crate::error::ResolveError;
 use crate::value::HoconValue;
 use std::fs;
 
-use super::structure_builder::StructureBuilder;
-use super::types::{IncludeKey, InternalResolveOptions, ResObj, ResolverValue};
-use super::utils::deep_merge_res_obj_into;
+use super::types::{IncludeKey, InternalResolveOptions};
 
 /// What an include reads: a parsed HOCON (or JSON) document with the
 /// options its own includes resolve against, or a `.properties` file's
@@ -13,53 +11,6 @@ use super::utils::deep_merge_res_obj_into;
 pub(crate) enum Source {
     Ast(crate::parser::AstNode, Box<InternalResolveOptions>),
     Properties(indexmap::IndexMap<String, HoconValue>),
-}
-
-/// The old builder's view of [`load_include_sources`]: the sources built and
-/// merged in order.
-pub(crate) fn load_include(
-    include_path: &str,
-    required: bool,
-    is_file: bool,
-    line: usize,
-    col: usize,
-    opts: &InternalResolveOptions,
-    _path_prefix: &[String],
-) -> Result<ResObj, ResolveError> {
-    let mut sources = load_include_sources(include_path, required, is_file, line, col, opts)?;
-    if sources.len() == 1 {
-        return build_source(sources.pop().expect("one source"));
-    }
-    let mut merged = ResObj::new();
-    for src in sources {
-        let obj = build_source(src)?;
-        // Extension-probe merge: substitutions inside an included file
-        // are still file-local at this stage (relativization happens at
-        // the caller side after the file group merges complete). Pass
-        // empty prefix so fold uses bare-leaf keys.
-        deep_merge_res_obj_into(&mut merged, obj, &[]).map_err(|mut e| {
-            // A merge error has no position of its own.
-            if e.line == 0 {
-                e.line = line;
-                e.col = col;
-            }
-            e
-        })?;
-    }
-    Ok(merged)
-}
-
-fn build_source(src: Source) -> Result<ResObj, ResolveError> {
-    match src {
-        Source::Properties(fields) => {
-            let mut obj = ResObj::new();
-            for (k, v) in fields {
-                obj.fields.insert(k, ResolverValue::Resolved(v));
-            }
-            Ok(obj)
-        }
-        Source::Ast(ast, child_opts) => StructureBuilder::new(&child_opts).build(ast, &[]),
-    }
 }
 
 /// The sources an `include` reads, in the order they merge (a later one
@@ -225,26 +176,9 @@ fn load_single_include(
     Ok(Source::Ast(ast, Box::new(child_opts)))
 }
 
-/// Load a `package(...)` include — E11.
-///
-/// Looks up `(identifier, file)` in the per-parser registry, parses the
-/// registered content, and returns the resolved object. Cycle detection
-/// uses `IncludeKey::Package { identifier, file }` (E11 decision 8).
-#[cfg(feature = "include-package")]
-pub(crate) fn load_package_include(
-    identifier: &str,
-    file: &str,
-    required: bool,
-    line: usize,
-    col: usize,
-    opts: &InternalResolveOptions,
-) -> Result<ResObj, ResolveError> {
-    build_source(load_package_source(
-        identifier, file, required, line, col, opts,
-    )?)
-}
-
-/// The source a `package(...)` include reads (E11).
+/// The source a `package(...)` include reads (E11): the registered content
+/// of `(identifier, file)`, parsed. Cycle detection uses
+/// `IncludeKey::Package { identifier, file }` (E11 decision 8).
 #[cfg(feature = "include-package")]
 pub(crate) fn load_package_source(
     identifier: &str,

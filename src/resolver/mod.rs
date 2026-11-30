@@ -3,18 +3,8 @@
 //! (xx.hocon `docs/resolution-model.md`) lives in [`window`], behind these
 //! functions.
 
-// The resolver before the window port: no longer called, removed by the
-// last commit of the port.
-#[allow(dead_code)]
-mod fold_self_ref;
 pub(crate) mod include_loader;
-#[allow(dead_code)]
-mod structure_builder;
-#[allow(dead_code)]
-mod substitution_resolver;
 pub mod types;
-#[allow(dead_code)]
-mod utils;
 mod window;
 
 use crate::error::{HoconError, ParseError};
@@ -22,8 +12,7 @@ use crate::parser::AstNode;
 use crate::value::HoconValue;
 use indexmap::IndexMap;
 
-pub use types::ResolverValue;
-pub use types::{InternalResolveOptions, ResObj};
+pub use types::InternalResolveOptions;
 
 // ---- Public entry points ----
 
@@ -89,112 +78,6 @@ pub(crate) fn kept_for_test(
     opts: &InternalResolveOptions,
 ) -> Result<(String, i64), HoconError> {
     window::kept_for_test(&tree.0, opts)
-}
-
-/// Binary merge primitive for E12 WithFallback on unresolved trees.
-/// Receiver's keys win; on non-Obj collision, fallback's value is stored as
-/// `prior_values[key]` for cross-layer self-reference lookback in phase 2.
-/// Both-Obj collisions recurse (deep merge). Fallback-only keys are included.
-///
-/// The caller (Config::with_fallback in T8) is responsible for the
-/// composition-barrier semantic (HOCON.md L1485): once a non-object value
-/// has won at a path across WithFallback chain iterations, subsequent
-/// fallback objects at that path must not contribute. merge_unresolved
-/// itself is a binary primitive and does not track barriers across calls.
-pub fn merge_unresolved(receiver: ResObj, fallback: ResObj) -> ResObj {
-    use types::ResolverValue;
-    // Seed result with fallback (so fallback-only keys exist).
-    let mut result = fallback;
-    // Extract receiver fields and priors.
-    let mut recv_fields = receiver.fields;
-    let mut recv_priors = receiver.prior_values;
-
-    // Apply receiver: receiver keys win.
-    for (k, rv) in recv_fields.drain(..) {
-        if let Some(existing) = result.fields.get(&k) {
-            // Both Obj → recurse, UNLESS there is a composition barrier.
-            // Composition barrier (HOCON.md L1485): if receiver's prior_values[k]
-            // is a non-Obj value, a scalar has already won at this path in the
-            // receiver-side chain. Subsequent fallback objects MUST NOT be merged —
-            // treat the collision as non-Obj (receiver object wins; fallback object
-            // is discarded into prior rather than merged).
-            let has_barrier = recv_priors
-                .get(&k)
-                .map(|p| !matches!(p, ResolverValue::Obj(_)))
-                .unwrap_or(false);
-
-            if let (ResolverValue::Obj(_), ResolverValue::Obj(_)) = (&rv, existing) {
-                if !has_barrier {
-                    let rec_obj = match rv {
-                        ResolverValue::Obj(o) => o,
-                        _ => unreachable!(),
-                    };
-                    let fb_obj = match result.fields.shift_remove(&k).unwrap() {
-                        ResolverValue::Obj(o) => o,
-                        _ => unreachable!(),
-                    };
-                    result.fields.insert(
-                        k.clone(),
-                        ResolverValue::Obj(merge_unresolved(rec_obj, fb_obj)),
-                    );
-                    // Carry receiver's own prior for this key if it had one.
-                    if let Some(rp) = recv_priors.shift_remove(&k) {
-                        result.prior_values.insert(k, rp);
-                    }
-                    continue;
-                }
-                // Barrier: both are Obj, but receiver's prior is non-Obj.
-                // Receiver's Obj wins; fallback Obj is NOT merged.
-                let prior = result.fields.insert(k.clone(), rv).unwrap();
-                save_fallback_prior(&mut result, &k, prior);
-            } else {
-                // Non-obj collision: receiver wins; capture existing (fallback's value) as prior.
-                let prior = result.fields.insert(k.clone(), rv).unwrap(); // replace, get old
-                                                                          // prior = the fallback value we just displaced
-                save_fallback_prior(&mut result, &k, prior);
-            }
-        } else {
-            result.fields.insert(k.clone(), rv);
-        }
-        // Carry receiver's own prior for this key (receiver history wins).
-        if let Some(rp) = recv_priors.shift_remove(&k) {
-            result.prior_values.insert(k, rp);
-        }
-    }
-    result
-}
-
-/// Record a displaced fallback value as `result.prior_values[k]` (or_insert
-/// semantics — only when no prior is already recorded), folded self-ref-free
-/// first. go.hocon#134: after the `+=` desugar a fallback's `+=` value is a
-/// `${?k} [...]` self-ref concat; recording it raw makes the receiver's `${?k}`
-/// follow a prior that still contains `${?k}`, so the chain never bottoms out
-/// (the fallback's element is dropped — `items += "r"`.with_fallback(`items +=
-/// "f"`) yields `["r"]` instead of `["f","r"]`; ts.hocon stack-overflows on the
-/// same input). Folding to a knownAbsent bottom (no old prior) makes the fallback
-/// resolve to its own base so the receiver accumulates onto it. Mirrors the fold
-/// discipline `deep_merge_res_obj_into` already applies on the include path.
-fn save_fallback_prior(result: &mut types::ResObj, k: &str, prior: types::ResolverValue) {
-    if result.prior_values.contains_key(k) {
-        return;
-    }
-    if let Some(folded) = fold_self_ref::fold_or_skip_prior(&prior, k, None) {
-        result.prior_values.insert(k.to_string(), folded);
-    }
-}
-
-/// Returns true if `obj` or any nested ResObj contains prior_values entries.
-/// Used by `Config::new_from_res_obj` to determine whether to keep the
-/// unresolved_tree for composition-barrier tracking across future with_fallback calls.
-#[allow(dead_code)]
-pub(crate) fn res_obj_has_priors(obj: &ResObj) -> bool {
-    if !obj.prior_values.is_empty() {
-        return true;
-    }
-    obj.fields.values().any(|v| match v {
-        types::ResolverValue::Obj(inner) => res_obj_has_priors(inner),
-        _ => false,
-    })
 }
 
 /// Walk a `HoconValue` map and return `true` if any value is a placeholder.

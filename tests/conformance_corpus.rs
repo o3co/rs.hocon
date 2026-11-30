@@ -406,21 +406,10 @@ fn corpus_fixtures() {
         })
         .collect();
     fixtures::run_all("corpus", &cases, |case| {
-        let (group, stem) = (case.split_once('/').unwrap().0.to_owned(), case.to_owned());
-        // A thread with the 8 MiB a main thread gets: the resolution-limit
-        // cases (resolution-model §10.3, e.g. rv140) recurse deeper than a
-        // test thread's 2 MiB allows in a debug build, and a stack overflow
-        // aborts the whole binary instead of failing one case.
-        let worker = std::thread::Builder::new()
-            .stack_size(8 << 20)
-            .spawn(move || {
-                let stem = &stem[group.len() + 1..];
-                check_case(&group, stem, KNOWN_GAPS)
-            })
-            .expect("spawn case thread");
-        if let Err(panic) = worker.join() {
-            std::panic::resume_unwind(panic);
-        }
+        // On the test thread itself: the resolver keeps its nesting on the
+        // heap (rs#220), so no case needs a larger stack.
+        let (group, stem) = case.split_once('/').unwrap();
+        check_case(group, stem, KNOWN_GAPS)
     });
     eprintln!(
         "corpus: {} case(s) in {} group(s): {groups:?}",
