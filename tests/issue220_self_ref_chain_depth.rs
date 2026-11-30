@@ -195,3 +195,49 @@ fn a_chain_that_nests_across_includes_fails_at_the_include() {
         Ok(_) => panic!("expected a resolve error, the document loaded"),
     }
 }
+
+#[test]
+fn a_long_object_concatenation_chain_loads_on_a_test_thread() {
+    // `o = ${?o} { k_i = i }`: each line concatenates an object onto the
+    // field's previous value. The resolved objects nest one lazy layer per
+    // line (an overlay over the previous value); the resolver and every
+    // accessor walk that on the heap, so this loads on the 2 MiB test thread
+    // in any build profile (theoretically: the accessors are iterative by
+    // construction, so the depth is carried by that, not by a large N here).
+    // It refers to its key first, so it does not count towards the #220
+    // ceiling. Each line's look-back walks every line below it (E16), so the
+    // work is theoretically O(N²), the model's `selfcat` probe: a few hundred
+    // lines keep the test to seconds in a debug build.
+    const N: usize = 300;
+    let src = format!(
+        "{}r = ${{o.k0}}\n",
+        lines(N, |i| format!("o = ${{?o}} {{ k{i} = {i} }}"))
+    );
+    let cfg = parse(&src).unwrap();
+    assert_eq!(cfg.get_i64("r").unwrap(), 0);
+    assert_eq!(cfg.get_i64("o.k0").unwrap(), 0);
+    assert_eq!(
+        cfg.get_i64(&format!("o.k{}", N - 1)).unwrap(),
+        (N - 1) as i64
+    );
+    assert_eq!(cfg.get_config("o").unwrap().keys().len(), N);
+}
+
+#[test]
+fn a_long_object_concatenation_reads_each_key() {
+    // `a = ${p0}${p1}…${p19}`: one overlay of twenty layers, folded join by
+    // join (resolution-model §10.2 item 1, through its key index past eight
+    // layers): each `k_i` from its layer, `c` from the last piece.
+    let n = 20;
+    let mut src = lines(n, |i| format!("p{i} = {{ k{i} = {i}, c = {i} }}"));
+    src += &format!(
+        "a = {}\n",
+        (0..n).map(|i| format!("${{p{i}}}")).collect::<String>()
+    );
+    let cfg = parse(&src).unwrap();
+    for i in 0..n {
+        assert_eq!(cfg.get_i64(&format!("a.k{i}")).unwrap(), i as i64);
+    }
+    assert_eq!(cfg.get_i64("a.c").unwrap(), (n - 1) as i64);
+    assert_eq!(cfg.get_config("a").unwrap().keys().len(), n + 1);
+}
