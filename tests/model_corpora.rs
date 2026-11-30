@@ -587,12 +587,12 @@ fn getter(cfg: &Config, path: &str) -> Result<J, String> {
         }
         Err(e) => return Err(e.to_string()),
     };
-    match cfg.get(path) {
-        Some(HoconValue::Scalar(sv)) if sv.raw == s => {
-            Ok(J::obj(&[("value", scalar(&sv.raw, &sv.value_type))]))
-        }
+    // The scalar get_string read, with its type, read the way it reads it
+    // (on an unresolved result, through the getters' peek).
+    match cfg._scalar_for_test(path) {
+        Some(sv) if sv.raw == s => Ok(J::obj(&[("value", scalar(&sv.raw, &sv.value_type))])),
         other => Err(format!(
-            "get_string read {s:?}, the value there is {other:?}"
+            "get_string read {s:?}, the scalar there is {other:?}"
         )),
     }
 }
@@ -829,42 +829,9 @@ const RECORD_GAPS: &[(&str, &[Kind], &str)] = &[
     ("duplicate_0887", &[Kind::ErrorExpected], rs_c::RS_C_LIMITS),
 ];
 
-/// Families with failing records, by family: since the window core, only the
-/// getters on an unresolved result (the next commit, the getter contract).
-const FAMILY_GAPS: &[FamilyGap] = &[
-    getter_gap("concat-join-set/kept", 13, "23830179bc479f8a"),
-    getter_gap("concat-join-set/lookback", 125, "91c103e92446050d"),
-    getter_gap("concat-join-set/precedence", 15, "267d5919026460f0"),
-    getter_gap("concat-join-set/restriction", 14, "4525ebb8b9c1f920"),
-    getter_gap("concat-join-set/rule0", 3, "b462e4a4aa3f1845"),
-    getter_gap("sibling-set/i1-lazy-merge", 45, "e47bd70f83cc54c4"),
-    getter_gap("sibling-set/i10-deep-path", 21, "f1fc4e3f084d5b3c"),
-    getter_gap("sibling-set/i2-restricted-overlay", 43, "9300b15e5b0a65c7"),
-    getter_gap("sibling-set/i3-look-back", 22, "dab76e9c4cc00da5"),
-    getter_gap("sibling-set/i4-memo-journal", 35, "1d91c84601e4765c"),
-    getter_gap("sibling-set/i5-patch", 49, "ada4f719d827d96d"),
-    getter_gap("sibling-set/i6-overlay-keys", 47, "c29dd69adea9e15c"),
-    getter_gap("sibling-set/i7-carries", 33, "aaf3a1443ceccf09"),
-    getter_gap("sibling-set/i8-parse-writes", 9, "c2afb6be28818eb7"),
-    getter_gap("sibling-set/i9-self-fold", 136, "b09bbe66c29cbcfe"),
-    getter_gap("sibling-set/j10-document-list", 114, "6ed2779bda611b38"),
-    getter_gap("sibling-set/ts249", 891, "676c487939783685"),
-];
-
-const GETTER_GAP: &str = "the scalar getters on an unresolved Config: Lightbend's string \
-     getter and its peek through a kept stack (xx.hocon fixture-conventions, Getter \
-     assertions) — the getter-contract commit of the window port";
-
-const fn getter_gap(family: &'static str, failing: usize, digest: &'static str) -> FamilyGap {
-    FamilyGap {
-        family,
-        kinds: &[Kind::Getter],
-        failing,
-        digest,
-        not_run: false,
-        reason: GETTER_GAP,
-    }
-}
+/// Families with failing records, by family: none since the window port
+/// (o3co/xx.hocon#67).
+const FAMILY_GAPS: &[FamilyGap] = &[];
 
 fn kind_names(kinds: &BTreeSet<Kind>) -> String {
     kinds

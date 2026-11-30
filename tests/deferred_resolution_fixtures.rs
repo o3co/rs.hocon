@@ -92,10 +92,6 @@ const SCENARIO_SKIP: &[(&str, &str)] = &[
     ),
 ];
 
-/// Closed by the next commit of the window port (the getter contract).
-const GETTER_CONTRACT: &str = "the scalar getters on an unresolved Config: a kept stack with \
-     an object on top is a type error, and a path through it is Lightbend's peek";
-
 const SAME_KIND_CONCAT: &str = "value concatenation requires same-kind operands";
 
 /// The failure a known gap is expected to show. Each kind matches exactly one
@@ -228,101 +224,6 @@ const PADDED_INT_AND_DOUBLE: &[GapKind] = &[
 /// merged): it is reported, is neither a pass nor a failure, and applies as an
 /// ordinary typed gap once the scenario is on disk.
 const SCENARIO_KNOWN_GAPS: &[GapEntry] = &[
-    (
-        "dr50",
-        &[GapKind::Getter {
-            path: "b",
-            via: Via::String,
-            got: "value is not resolved",
-        }],
-        GETTER_CONTRACT,
-    ),
-    (
-        "dr54",
-        &[
-            GapKind::Getter {
-                path: "b",
-                via: Via::String,
-                got: "value is not resolved",
-            },
-            GapKind::Getter {
-                path: "b.x",
-                via: Via::I64,
-                got: "key not found",
-            },
-            #[cfg(feature = "serde")]
-            GapKind::Getter {
-                path: "b.x",
-                via: Via::SerdeI64,
-                got: "key not found",
-            },
-        ],
-        GETTER_CONTRACT,
-    ),
-    (
-        "dr56",
-        &[
-            GapKind::Getter {
-                path: "a",
-                via: Via::String,
-                got: "value is not resolved",
-            },
-            GapKind::Getter {
-                path: "a.x",
-                via: Via::I64,
-                got: "key not found",
-            },
-            #[cfg(feature = "serde")]
-            GapKind::Getter {
-                path: "a.x",
-                via: Via::SerdeI64,
-                got: "key not found",
-            },
-            GapKind::Getter {
-                path: "b.x",
-                via: Via::I64,
-                got: "key not found",
-            },
-            #[cfg(feature = "serde")]
-            GapKind::Getter {
-                path: "b.x",
-                via: Via::SerdeI64,
-                got: "key not found",
-            },
-        ],
-        GETTER_CONTRACT,
-    ),
-    (
-        "dr57",
-        &[
-            GapKind::Getter {
-                path: "foo",
-                via: Via::String,
-                got: "value is not resolved",
-            },
-            GapKind::Getter {
-                path: "foo.a",
-                via: Via::I64,
-                got: "key not found",
-            },
-            #[cfg(feature = "serde")]
-            GapKind::Getter {
-                path: "foo.a",
-                via: Via::SerdeI64,
-                got: "key not found",
-            },
-        ],
-        GETTER_CONTRACT,
-    ),
-    (
-        "dr61",
-        &[GapKind::Getter {
-            path: "b",
-            via: Via::String,
-            got: "value is not resolved",
-        }],
-        GETTER_CONTRACT,
-    ),
     ("dr63", PADDED_DOUBLE, XX171_PADDING),
     ("dr64", PADDED_DOUBLE, XX171_PADDING),
     ("dr65", PADDED_INT_AND_DOUBLE, XX171_PADDING),

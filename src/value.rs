@@ -43,6 +43,30 @@ pub(crate) enum Kept {
     Merge(Vec<Kept>),
 }
 
+impl Kept {
+    /// §1.2: no substitution, concatenation or kept merge inside.
+    pub(crate) fn is_resolved(&self) -> bool {
+        match self {
+            Kept::Scalar(_) => true,
+            Kept::List(items) => items.iter().all(Kept::is_resolved),
+            Kept::Obj { fields, .. } => fields
+                .values()
+                .all(|st| st.len() == 1 && st[0].is_resolved()),
+            _ => false,
+        }
+    }
+
+    /// §1.2 ignoresFallbacks.
+    pub(crate) fn ignores_fallbacks(&self) -> bool {
+        match self {
+            Kept::Scalar(_) => true,
+            Kept::List(_) => self.is_resolved(),
+            Kept::Obj { flag, .. } => *flag,
+            _ => false,
+        }
+    }
+}
+
 impl PlaceholderValue {
     /// A placeholder for `kept` (a stack, top first).
     pub(crate) fn of(kept: Vec<Kept>) -> PlaceholderValue {

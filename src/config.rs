@@ -1,7 +1,7 @@
 use crate::error::{ConfigError, NotResolvedError};
 use crate::numeric_array::numeric_object_to_array;
 use crate::units::{read_bytes, read_duration, read_period, UnitError};
-use crate::value::{HoconValue, ScalarType};
+use crate::value::{HoconValue, Kept, ScalarType};
 use indexmap::IndexMap;
 use std::path::PathBuf;
 
@@ -222,6 +222,55 @@ impl Config {
         lookup_in_map_by_segments(&self.root, &segments)
     }
 
+    /// The value a getter reads at `path` (xx.hocon fixture-conventions
+    /// "Getter assertions"; Lightbend's getters and their peek through a
+    /// delayed merge): `Ok(None)` when it is missing, also below a null
+    /// (Lightbend's `ConfigException.Null`); a type mismatch (`expected`)
+    /// below another scalar or a list; through a value kept unresolved, the
+    /// kept form is walked: an object on top of a kept stack answers a key
+    /// only where that key's own stack ignores fallbacks, else it is not
+    /// resolved. At the end, a kept stack with an object on top, or a kept
+    /// object or list, is a type mismatch for a scalar getter; any other
+    /// value kept unresolved is not resolved. Never a placeholder.
+    fn getter_node(
+        &self,
+        path: &str,
+        expected: &str,
+        scalar: bool,
+    ) -> Result<Option<std::borrow::Cow<'_, HoconValue>>, ConfigError> {
+        use std::borrow::Cow;
+        let segs = split_config_path(path);
+        let mut map = &self.root;
+        for (i, seg) in segs.iter().enumerate() {
+            let Some(v) = map.get(seg) else {
+                return Ok(None);
+            };
+            let last = i + 1 == segs.len();
+            match v {
+                HoconValue::Placeholder(p) => {
+                    return kept_probe(&p.kept, &segs[i + 1..], path, expected, scalar)
+                }
+                _ if last => return Ok(Some(Cow::Borrowed(v))),
+                HoconValue::Object(m) => map = m,
+                HoconValue::Scalar(s) if s.value_type == ScalarType::Null => return Ok(None),
+                _ => return Err(type_mismatch(path, expected)),
+            }
+        }
+        Ok(None)
+    }
+
+    /// Test support for the model-corpora runner: the scalar the scalar
+    /// getters read at `path`, with its type (also one read through a value
+    /// kept unresolved). Not part of the API.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn _scalar_for_test(&self, path: &str) -> Option<crate::value::ScalarValue> {
+        match self.getter_node(path, "a scalar", true).ok()??.into_owned() {
+            HoconValue::Scalar(s) => Some(s),
+            _ => None,
+        }
+    }
+
     /// Return the raw [`HoconValue`] at the given dot-separated path,
     /// or `None` if the path does not exist.
     pub fn get(&self, path: &str) -> Option<&HoconValue> {
@@ -235,7 +284,7 @@ impl Config {
     /// is an Object or Array, or the value is `null` (spec L1252: null →
     /// any non-null type is an error).
     pub fn get_string(&self, path: &str) -> Result<String, ConfigError> {
-        match self.lookup_node(path) {
+        match self.getter_node(path, "String", true)?.as_deref() {
             None => Err(missing(path)),
             Some(HoconValue::Placeholder(_)) => Err(not_resolved(path)),
             Some(HoconValue::Scalar(sv)) => {
@@ -254,7 +303,7 @@ impl Config {
     /// Returns [`ConfigError`] if the path is missing or the value cannot be
     /// represented as `i64`.
     pub fn get_i64(&self, path: &str) -> Result<i64, ConfigError> {
-        match self.lookup_node(path) {
+        match self.getter_node(path, "i64", true)?.as_deref() {
             None => Err(missing(path)),
             Some(HoconValue::Placeholder(_)) => Err(not_resolved(path)),
             Some(HoconValue::Scalar(sv)) => {
@@ -276,7 +325,7 @@ impl Config {
     /// Returns [`ConfigError`] if the path is missing or the value cannot be
     /// represented as `f64`.
     pub fn get_f64(&self, path: &str) -> Result<f64, ConfigError> {
-        match self.lookup_node(path) {
+        match self.getter_node(path, "f64", true)?.as_deref() {
             None => Err(missing(path)),
             Some(HoconValue::Placeholder(_)) => Err(not_resolved(path)),
             Some(HoconValue::Scalar(sv)) => sv
@@ -293,7 +342,7 @@ impl Config {
     /// `true`; `"false"`, `"no"`, `"off"` coerce to `false`.
     /// Returns [`ConfigError`] if the path is missing or the value is not boolean-like.
     pub fn get_bool(&self, path: &str) -> Result<bool, ConfigError> {
-        match self.lookup_node(path) {
+        match self.getter_node(path, "bool", true)?.as_deref() {
             None => Err(missing(path)),
             Some(HoconValue::Placeholder(_)) => Err(not_resolved(path)),
             Some(HoconValue::Scalar(sv)) => match sv.raw.to_lowercase().as_str() {
@@ -309,7 +358,7 @@ impl Config {
     ///
     /// Returns [`ConfigError`] if the path is missing or the value is not an object.
     pub fn get_config(&self, path: &str) -> Result<Config, ConfigError> {
-        match self.lookup_node(path) {
+        match self.getter_node(path, "Object", false)?.as_deref() {
             None => Err(missing(path)),
             Some(HoconValue::Placeholder(_)) => Err(not_resolved(path)),
             Some(HoconValue::Object(map)) => Ok(Config::new(map.clone())),
@@ -325,7 +374,7 @@ impl Config {
     /// `{"0":"a","1":"b"}` returns `["a","b"]`. Empty objects and objects with
     /// no integer keys are NOT converted — they return a type-mismatch error.
     pub fn get_list(&self, path: &str) -> Result<Vec<HoconValue>, ConfigError> {
-        match self.lookup_node(path) {
+        match self.getter_node(path, "Array", false)?.as_deref() {
             None => Err(missing(path)),
             Some(HoconValue::Placeholder(_)) => Err(not_resolved(path)),
             Some(HoconValue::Array(items)) => Ok(items.clone()),
@@ -392,7 +441,7 @@ impl Config {
     /// `std::time::Duration` holds is an error, however it is spelled (E21),
     /// and so is a negative duration (`std::time::Duration` is unsigned).
     pub fn get_duration(&self, path: &str) -> Result<std::time::Duration, ConfigError> {
-        match self.lookup_node(path) {
+        match self.getter_node(path, "duration", true)?.as_deref() {
             None => Err(missing(path)),
             Some(HoconValue::Scalar(sv)) => {
                 read_duration(&sv.raw, sv.value_type).map_err(|e| unit_error(path, &sv.raw, e))
@@ -427,7 +476,8 @@ impl Config {
     /// computed exactly and truncated toward zero (extra-spec E20). Negative
     /// sizes and sizes past `i64` are errors.
     pub fn get_bytes(&self, path: &str) -> Result<i64, ConfigError> {
-        let v = self.lookup_node(path).ok_or_else(|| ConfigError {
+        let v = self.getter_node(path, "byte size", true)?;
+        let v = v.as_deref().ok_or_else(|| ConfigError {
             message: format!("path not found: {}", path),
             path: path.to_string(),
         })?;
@@ -458,7 +508,7 @@ impl Config {
     ///
     /// Negative values are permitted (matches Lightbend behaviour).
     pub fn get_period(&self, path: &str) -> Result<Period, ConfigError> {
-        match self.lookup_node(path) {
+        match self.getter_node(path, "period", true)?.as_deref() {
             None => Err(missing(path)),
             Some(HoconValue::Scalar(sv)) => {
                 read_period(&sv.raw, sv.value_type).map_err(|e| unit_error(path, &sv.raw, e))
@@ -574,6 +624,53 @@ fn split_config_path(path: &str) -> Vec<String> {
     segments
 }
 
+/// [`Config::getter_node`] from a value kept unresolved: `st` is its kept
+/// stack, top first, and `segs` the rest of the path.
+fn kept_probe(
+    st: &[Kept],
+    segs: &[String],
+    path: &str,
+    expected: &str,
+    scalar: bool,
+) -> Result<Option<std::borrow::Cow<'static, HoconValue>>, ConfigError> {
+    let mut st = st;
+    for seg in segs {
+        let Kept::Obj { fields, .. } = &st[0] else {
+            if st.len() == 1 {
+                match &st[0] {
+                    Kept::Scalar(s) if s.value_type == ScalarType::Null => return Ok(None),
+                    Kept::Scalar(_) | Kept::List(_) => return Err(type_mismatch(path, expected)),
+                    _ => {}
+                }
+            }
+            return Err(not_resolved(path));
+        };
+        let f = fields.get(seg);
+        if st.len() > 1 {
+            // The top object of a kept stack: Lightbend's peek.
+            match f {
+                Some(f) if f.last().is_some_and(Kept::ignores_fallbacks) => {}
+                _ => return Err(not_resolved(path)),
+            }
+        }
+        match f {
+            Some(f) => st = f,
+            None => return Ok(None),
+        }
+    }
+    if st.len() > 1 {
+        if scalar && matches!(st[0], Kept::Obj { .. }) {
+            return Err(type_mismatch(path, expected));
+        }
+        return Err(not_resolved(path));
+    }
+    match &st[0] {
+        Kept::Scalar(s) => Ok(Some(std::borrow::Cow::Owned(HoconValue::Scalar(s.clone())))),
+        Kept::Obj { .. } | Kept::List(_) if scalar => Err(type_mismatch(path, expected)),
+        _ => Err(not_resolved(path)),
+    }
+}
+
 fn lookup_in_map_by_segments<'a>(
     map: &'a IndexMap<String, HoconValue>,
     segments: &[String],
@@ -619,7 +716,10 @@ impl Config {
     /// (`ConfigError::is_not_resolved()` is then `true`), or a deserialization
     /// failure (type mismatch etc.).
     pub fn get_as<T: ::serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, ConfigError> {
-        let node = self.lookup_node(path).ok_or_else(|| missing(path))?;
+        let node = self
+            .getter_node(path, "a value", false)?
+            .ok_or_else(|| missing(path))?;
+        let node = &*node;
         if value_contains_placeholder(node) {
             return Err(not_resolved(path));
         }
