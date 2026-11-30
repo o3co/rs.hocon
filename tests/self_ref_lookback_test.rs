@@ -316,7 +316,6 @@ fn sr18_required_external_no_def_errors() {
 /// node, which short-circuits the entire Concat via `?` → save is skipped →
 /// at resolve time the original value fires the required-self-ref error path.
 #[test]
-#[ignore = "pre-window value, re-pinned in the next commit"]
 fn sr19_required_self_ref_mixed_no_prior() {
     let env = std::collections::HashMap::new();
     // a = ${?a}foo${a}: no prior; ${a} is required self-ref.
@@ -332,10 +331,14 @@ fn sr19_required_self_ref_mixed_no_prior() {
         result.is_err(),
         "expected resolve error for required self-ref ${{a}} with no prior, got Ok"
     );
+    // Re-pinned by the window port (o3co/xx.hocon#67): a required
+    // self-reference with nothing below it is a cycle error (resolution-model
+    // §6.2, E23-am3; Lightbend and py.hocon main agree), no longer the
+    // pre-window "self-referential … no prior" message.
     let err_msg = format!("{:?}", result.unwrap_err());
     assert!(
-        err_msg.contains("self-referential") || err_msg.contains("no prior"),
-        "error message should mention self-referential substitution, got: {err_msg}"
+        err_msg.contains("circular substitution: ${a}"),
+        "expected a cycle error, got: {err_msg}"
     );
 }
 
@@ -399,25 +402,23 @@ fn sr21_strict_subset_obj_overwrite_keeps_live_self_ref() {
 /// o.a = ${?o.a}bar
 /// o = {a = 1, prev = ${?o}}
 /// ```
-/// `${?o}` on the last line should preview the prior `o` which had `a = "xbar"`.
-/// Expected: `o.prev.a = "xbar"`.
-/// Regression (pre-fix #124 round-2): `o.prev.a = "1bar"`.
+/// Before the window port `${?o}` on the last line previewed the prior `o`
+/// (`a = "xbar"`); the resolution model gives `o.prev.a = 1` (see below).
 #[test]
-#[ignore = "pre-window value, re-pinned in the next commit"]
 fn sr20_obj_overwrite_same_keys_with_self_ref() {
     let env = std::collections::HashMap::new();
     let input = "o.a = \"x\"\no.prev = 0\no.a = ${?o.a}bar\no = {a = 1, prev = ${?o}}";
     let cfg = hocon::parse_with_env(input, &env)
         .unwrap_or_else(|e| panic!("sr20: unexpected parse error: {:?}", e));
-    // o.prev is the prior `o` object at the point of the final `o = {...}` overwrite.
-    // At that point o had: a="xbar", prev=0 (from the two dotted assignments).
-    // So o.prev.a should be "xbar".
-    assert_eq!(
-        cfg.get_string("o.prev.a").unwrap(),
-        "xbar",
-        "sr20: o.prev.a should be \"xbar\" (prior o.a = ${{?o.a}}bar resolved to \"xbar\"); \
-         got wrong value — same-key Obj-Obj fold regression"
-    );
+    // Re-pinned by the window port (o3co/xx.hocon#67, resolution-model at
+    // c5c1e15): the last line's object merges into `o` (§2.1 F5), and its
+    // `a = 1` drops the earlier `a` assignments (F2: a scalar ignores
+    // fallbacks). `${?o}` looks back only through `prev`'s own stack (§3.2
+    // W3), so it sees `o` with `a = 1` and the earlier `prev = 0`: py.hocon
+    // main gives `{o: {a: 1, prev: {a: 1, prev: 0}}}`. The "xbar" pinned
+    // before was the pre-window prior-value fold.
+    assert_eq!(cfg.get_string("o.prev.a").unwrap(), "1");
+    assert_eq!(cfg.get_string("o.prev.prev").unwrap(), "0");
     // Also verify the final o.a = 1 (the last assignment wins).
     assert_eq!(
         cfg.get_string("o.a").unwrap(),

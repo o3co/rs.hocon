@@ -67,7 +67,6 @@ fn issue199_unbreakable_cycle_through_priors() {
 /// Re-entries the guard must let through: the second pass through a prior
 /// sees new keys in progress and stops on its own.
 #[test]
-#[ignore = "pre-window value, re-pinned in the next commit"]
 fn issue199_legal_reentry_unchanged() {
     check(
         "o = { y = ${?a} }\na = ${o.y}\no.x = 5\no.y += [3]\n",
@@ -78,17 +77,26 @@ fn issue199_legal_reentry_unchanged() {
         r#"{"a":"1xy","b":"1xy"}"#,
     );
     check("a = ${?b}\nb = ${?a}\na = ${?b}\n", "{}");
-    // The second pass through k's prior runs with `o` in the S13a.12
-    // prefix-prior guard set, so it stops on its own; these load today and
-    // must keep their value (review counter-examples).
-    check(
+    // Re-pinned by the window port (o3co/xx.hocon#67, resolution-model at
+    // c5c1e15): `k = ${k}z` looks back to `${?o.x}`, which needs `o`, whose
+    // `${?k}` re-enters `k` and is dropped (E23 rule 1), so `o.x` is not
+    // there and the required `${k}` has nothing: an undefined substitution,
+    // as py.hocon main gives on both documents. The `{"k":"z", …}` values
+    // pinned before came from the pre-window prefix-prior guard.
+    for src in [
         "o = ${?k}z\no.y = ${?o.y}\nk = ${?o.x}\nk = ${k}z\n",
-        r#"{"k":"z","o":{}}"#,
-    );
-    check(
         "o = ${?k}z\no.y.z = ${?o.y.z}\nk = ${?o.x}\nk = ${k}z\n",
-        r#"{"k":"z","o":{"y":{}}}"#,
-    );
+    ] {
+        match hocon::parse(src) {
+            Err(hocon::HoconError::Resolve(e)) => assert!(
+                e.message
+                    .starts_with("could not resolve substitution: ${k}"),
+                "{src:?}: {}",
+                e.message
+            ),
+            other => panic!("{src:?}: expected an undefined substitution, got {other:?}"),
+        }
+    }
     check(
         "o = { y = ${?k} }\nk = [${?o.y}]\nk = ${?m}\nm = ${?k}\no = ${?k}\n",
         r#"{"k":[],"m":[],"o":[]}"#,
