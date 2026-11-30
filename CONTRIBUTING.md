@@ -29,7 +29,7 @@ make test       # cargo test, --features serde and --all-features
 
 `make testdata` downloads the shared conformance fixtures from
 [o3co/xx.hocon](https://github.com/o3co/xx.hocon) into `tests/testdata/`
-(`hocon/`, `expected/`, `format-ingestion/`, `emitter-roundtrip/`). xx.hocon is
+(`hocon/`, `expected/`, `format-ingestion/`, `emitter-roundtrip/`, `model-corpora/`). xx.hocon is
 their only source: none of them is committed, so on a fresh clone `cargo test`
 fails with missing-fixture errors until you run it. It pins the fetched commit
 in `.xx-hocon-version` and skips the download while that pin is current; run it

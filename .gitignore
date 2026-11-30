@@ -19,4 +19,5 @@ tests/testdata/expected/
 tests/testdata/hocon/
 tests/testdata/emitter-roundtrip/
 tests/testdata/format-ingestion/
+tests/testdata/model-corpora/
 .xx-hocon-version
