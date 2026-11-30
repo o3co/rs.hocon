@@ -674,7 +674,26 @@ fn kept_probe(
     match &st[0] {
         Kept::Scalar(s) => Ok(Some(std::borrow::Cow::Owned(HoconValue::Scalar(s.clone())))),
         Kept::Obj { .. } | Kept::List(_) if scalar => Err(type_mismatch(path, expected)),
+        // A list or an object that is resolved as a whole is read like any
+        // value, also when the peek reached it (collection getters, get_as).
+        x if x.is_resolved() => Ok(Some(std::borrow::Cow::Owned(resolved_kept(x)))),
         _ => Err(not_resolved(path)),
+    }
+}
+
+/// A kept value that is resolved as a whole ([`Kept::is_resolved`]) as a
+/// public value.
+fn resolved_kept(k: &Kept) -> HoconValue {
+    match k {
+        Kept::Scalar(s) => HoconValue::Scalar(s.clone()),
+        Kept::List(items) => HoconValue::Array(items.iter().map(resolved_kept).collect()),
+        Kept::Obj { fields, .. } => HoconValue::Object(
+            fields
+                .iter()
+                .map(|(k, st)| (k.clone(), resolved_kept(&st[0])))
+                .collect(),
+        ),
+        _ => unreachable!("a resolved kept value holds no unresolved part"),
     }
 }
 

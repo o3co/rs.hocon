@@ -222,3 +222,22 @@ fn a_long_object_concatenation_chain_loads_on_a_test_thread() {
     );
     assert_eq!(cfg.get_config("o").unwrap().keys().len(), N);
 }
+
+#[test]
+fn a_long_object_concatenation_reads_each_key() {
+    // `a = ${p0}${p1}…${p19}`: one overlay of twenty layers, folded join by
+    // join (resolution-model §10.2 item 1, through its key index past eight
+    // layers): each `k_i` from its layer, `c` from the last piece.
+    let n = 20;
+    let mut src = lines(n, |i| format!("p{i} = {{ k{i} = {i}, c = {i} }}"));
+    src += &format!(
+        "a = {}\n",
+        (0..n).map(|i| format!("${{p{i}}}")).collect::<String>()
+    );
+    let cfg = parse(&src).unwrap();
+    for i in 0..n {
+        assert_eq!(cfg.get_i64(&format!("a.k{i}")).unwrap(), i as i64);
+    }
+    assert_eq!(cfg.get_i64("a.c").unwrap(), (n - 1) as i64);
+    assert_eq!(cfg.get_config("a").unwrap().keys().len(), n + 1);
+}

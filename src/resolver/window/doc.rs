@@ -296,19 +296,22 @@ pub(crate) fn merge_trees(receiver: &DObj, fallback: &DObj) -> DObj {
     merge_obj(receiver.clone(), fallback.clone())
 }
 
-fn merge_obj(t: DObj, mut e: DObj) -> DObj {
-    let mut out: IndexMap<String, DSlot> = IndexMap::with_capacity(t.fields.len());
-    for (k, ts) in t.fields {
-        match e.fields.shift_remove(&k) {
+fn merge_obj(t: DObj, e: DObj) -> DObj {
+    // The receiver's keys first, in its order; then the fallback's other keys,
+    // in theirs. One pass over each side (no removal from the middle of a
+    // map): linear in the keys.
+    let mut out: IndexMap<String, DSlot> = t.fields;
+    for (k, es) in e.fields {
+        match out.get_mut(&k) {
             None => {
-                out.insert(k, ts);
+                out.insert(k, es);
             }
-            Some(es) => {
-                out.insert(k, merge_stack(ts, es));
+            Some(ts) => {
+                let top = std::mem::replace(ts, DSlot::one(DVal::List(Vec::new()), 0));
+                *ts = merge_stack(top, es);
             }
         }
     }
-    out.extend(e.fields);
     DObj {
         fields: out,
         flag: e.flag,

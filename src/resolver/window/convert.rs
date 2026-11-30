@@ -170,6 +170,9 @@ pub(crate) fn pending_view(o: &DObj) -> IndexMap<String, HoconValue> {
         .map(|(k, s)| {
             let v = match s.stack.as_slice() {
                 [DVal::Obj(inner)] => HoconValue::Object(pending_view(inner)),
+                // A single list keeps its structure: only its unresolved
+                // items are placeholders.
+                [one @ DVal::List(_)] => doc_to_hocon(one),
                 [one] if one.is_resolved() => doc_to_hocon(one),
                 st => HoconValue::Placeholder(PlaceholderValue::of(
                     st.iter().rev().map(doc_kept).collect(),
