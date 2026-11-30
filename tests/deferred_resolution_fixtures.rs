@@ -92,15 +92,10 @@ const SCENARIO_SKIP: &[(&str, &str)] = &[
     ),
 ];
 
-const XX139_KNOWN_GAP: &str = "o3co/xx.hocon#139 (resolution-model §8.3): a cycle of \
-     optionals across a nested withFallback nests both fields instead of keeping the nested \
-     value in the receiver's field only — fixed by the resolution layer (o3co/xx.hocon#67 \
-     window); py: o3co/py.hocon#67";
+/// Closed by the next commit of the window port (the getter contract).
+const GETTER_CONTRACT: &str = "the scalar getters on an unresolved Config: a kept stack with \
+     an object on top is a type error, and a path through it is Lightbend's peek";
 
-const XX_WINDOW_KNOWN_GAP: &str = "xx.hocon window (#147/#150/#167): pending rs window port";
-
-/// The message rs.hocon gives where these scenarios keep a stack next to a
-/// list or a string instead of concatenating it.
 const SAME_KIND_CONCAT: &str = "value concatenation requires same-kind operands";
 
 /// The failure a known gap is expected to show. Each kind matches exactly one
@@ -222,27 +217,6 @@ const PADDED_INT_AND_DOUBLE: &[GapKind] = &[
     PADDED_DOUBLE[1],
 ];
 
-const fn no_error(id: &'static str) -> (&'static str, &'static [GapKind], &'static str) {
-    (
-        id,
-        &[GapKind::NoError {
-            want: "NotResolved",
-        }],
-        XX_WINDOW_KNOWN_GAP,
-    )
-}
-
-const fn concat_not_kept(id: &'static str) -> (&'static str, &'static [GapKind], &'static str) {
-    (
-        id,
-        &[GapKind::WrongCategory {
-            want: "NotResolved",
-            got: SAME_KIND_CONCAT,
-        }],
-        XX_WINDOW_KNOWN_GAP,
-    )
-}
-
 /// Scenarios rs.hocon does not pass yet: (scenario id, the failures it
 /// shows, reason). Each is a strict expected failure: the scenario is a known
 /// gap only when it fails exactly these ways, every failure observed matching
@@ -254,82 +228,100 @@ const fn concat_not_kept(id: &'static str) -> (&'static str, &'static [GapKind],
 /// merged): it is reported, is neither a pass nor a failure, and applies as an
 /// ordinary typed gap once the scenario is on disk.
 const SCENARIO_KNOWN_GAPS: &[GapEntry] = &[
-    ("dr31", &[GapKind::JsonMismatch], XX139_KNOWN_GAP),
-    ("dr32", &[GapKind::JsonMismatch], XX139_KNOWN_GAP),
-    // A required self-reference with no prior value is a cycle error
-    // (resolution-model §6.2, E23-am3; Lightbend agrees); rs.hocon reports
-    // an undefined substitution.
     (
-        "dr06",
-        &[GapKind::WrongCategory {
-            want: "CycleError",
-            got: "self-referential with no prior value",
+        "dr50",
+        &[GapKind::Getter {
+            path: "b",
+            via: Via::String,
+            got: "value is not resolved",
         }],
-        XX_WINDOW_KNOWN_GAP,
+        GETTER_CONTRACT,
     ),
-    no_error("dr36"),
-    no_error("dr37"),
-    no_error("dr38"),
-    no_error("dr39"),
     (
-        "dr40",
+        "dr54",
         &[
-            GapKind::StillResolved,
             GapKind::Getter {
-                path: "p",
+                path: "b",
+                via: Via::String,
+                got: "value is not resolved",
+            },
+            GapKind::Getter {
+                path: "b.x",
                 via: Via::I64,
                 got: "key not found",
             },
             #[cfg(feature = "serde")]
             GapKind::Getter {
-                path: "p",
+                path: "b.x",
                 via: Via::SerdeI64,
                 got: "key not found",
             },
         ],
-        XX_WINDOW_KNOWN_GAP,
-    ),
-    no_error("dr41"),
-    no_error("dr42"),
-    no_error("dr43"),
-    no_error("dr44"),
-    no_error("dr45"),
-    no_error("dr46"),
-    no_error("dr47"),
-    no_error("dr48"),
-    no_error("dr51"),
-    no_error("dr52"),
-    (
-        "dr53",
-        &[GapKind::GetterNotNotResolved {
-            path: "c.y.x",
-            via: Via::String,
-        }],
-        XX_WINDOW_KNOWN_GAP,
+        GETTER_CONTRACT,
     ),
     (
-        "dr54",
+        "dr56",
         &[
-            GapKind::StillResolved,
-            GapKind::GetterNotNotResolved {
+            GapKind::Getter {
                 path: "a",
                 via: Via::String,
+                got: "value is not resolved",
+            },
+            GapKind::Getter {
+                path: "a.x",
+                via: Via::I64,
+                got: "key not found",
+            },
+            #[cfg(feature = "serde")]
+            GapKind::Getter {
+                path: "a.x",
+                via: Via::SerdeI64,
+                got: "key not found",
+            },
+            GapKind::Getter {
+                path: "b.x",
+                via: Via::I64,
+                got: "key not found",
+            },
+            #[cfg(feature = "serde")]
+            GapKind::Getter {
+                path: "b.x",
+                via: Via::SerdeI64,
+                got: "key not found",
             },
         ],
-        XX_WINDOW_KNOWN_GAP,
+        GETTER_CONTRACT,
     ),
-    concat_not_kept("dr55"),
-    ("dr56", &[GapKind::StillResolved], XX_WINDOW_KNOWN_GAP),
-    ("dr57", &[GapKind::StillResolved], XX_WINDOW_KNOWN_GAP),
-    concat_not_kept("dr58"),
-    concat_not_kept("dr60"),
+    (
+        "dr57",
+        &[
+            GapKind::Getter {
+                path: "foo",
+                via: Via::String,
+                got: "value is not resolved",
+            },
+            GapKind::Getter {
+                path: "foo.a",
+                via: Via::I64,
+                got: "key not found",
+            },
+            #[cfg(feature = "serde")]
+            GapKind::Getter {
+                path: "foo.a",
+                via: Via::SerdeI64,
+                got: "key not found",
+            },
+        ],
+        GETTER_CONTRACT,
+    ),
     (
         "dr61",
-        &[GapKind::StepError {
-            step: 1,
-            got: SAME_KIND_CONCAT,
+        &[GapKind::Getter {
+            path: "b",
+            via: Via::String,
+            got: "value is not resolved",
         }],
-        XX_WINDOW_KNOWN_GAP,
+        GETTER_CONTRACT,
     ),
     ("dr63", PADDED_DOUBLE, XX171_PADDING),
     ("dr64", PADDED_DOUBLE, XX171_PADDING),

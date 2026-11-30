@@ -1,60 +1,94 @@
+//! The resolver: phase 1 builds a document's tree (includes expanded, every
+//! assignment kept), phase 2 resolves it. The resolution model itself
+//! (xx.hocon `docs/resolution-model.md`) lives in [`window`], behind these
+//! functions.
+
+// The resolver before the window port: no longer called, removed by the
+// last commit of the port.
+#[allow(dead_code)]
 mod fold_self_ref;
 pub(crate) mod include_loader;
+#[allow(dead_code)]
 mod structure_builder;
+#[allow(dead_code)]
 mod substitution_resolver;
 pub mod types;
+#[allow(dead_code)]
 mod utils;
-pub(crate) mod window;
+mod window;
 
-use crate::error::ResolveError;
+use crate::error::{HoconError, ParseError};
 use crate::parser::AstNode;
 use crate::value::HoconValue;
+use indexmap::IndexMap;
 
 pub use types::ResolverValue;
 pub use types::{InternalResolveOptions, ResObj};
 
-use structure_builder::StructureBuilder;
-use substitution_resolver::SubstitutionResolver;
+// ---- Public entry points ----
 
-// ---- Public entry point (backward compat) ----
+/// A parsed document not resolved yet: every assignment of every key, kept
+/// (xx.hocon resolution-model §2). Not part of the stable API.
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct Tree(pub(crate) window::Tree);
 
-pub fn resolve(ast: AstNode, opts: &InternalResolveOptions) -> Result<HoconValue, ResolveError> {
-    let root = build_tree(ast, opts)?;
-    resolve_tree(root, opts)
+/// Parse-and-resolve: phase 1 and phase 2 at once.
+pub fn resolve(ast: AstNode, opts: &InternalResolveOptions) -> Result<HoconValue, HoconError> {
+    let tree = build_tree(ast, opts)?;
+    Ok(HoconValue::Object(resolve_tree(&tree, opts)?))
 }
 
-/// Phase 1: build unresolved ResObj tree (includes expanded, substitutions left as placeholders).
-pub fn build_tree(ast: AstNode, opts: &InternalResolveOptions) -> Result<ResObj, ResolveError> {
-    StructureBuilder::new(opts).build(ast, &[])
-}
-
-/// Phase 2: resolve substitution/concat placeholders in tree.
-pub fn resolve_tree(
-    tree: ResObj,
-    opts: &InternalResolveOptions,
-) -> Result<HoconValue, ResolveError> {
-    SubstitutionResolver::new_with_opts(
-        &tree,
-        &opts.env,
-        opts.use_system_environment,
-        opts.allow_unresolved,
-    )
-    .resolve()
-}
-
-/// Returns true if obj or any nested ResObj contains an unresolved Subst or Concat placeholder.
-pub fn contains_placeholders(obj: &ResObj) -> bool {
-    obj.fields.values().any(rv_has_placeholder)
-}
-
-fn rv_has_placeholder(v: &types::ResolverValue) -> bool {
-    use types::ResolverValue;
-    match v {
-        ResolverValue::Subst(_) | ResolverValue::Concat(_) => true,
-        ResolverValue::Obj(inner) => contains_placeholders(inner),
-        ResolverValue::UnresolvedArray(items) => items.iter().any(rv_has_placeholder),
-        ResolverValue::Resolved(_) => false,
+/// Phase 1: the document tree (includes expanded, nothing resolved).
+pub fn build_tree(ast: AstNode, opts: &InternalResolveOptions) -> Result<Tree, HoconError> {
+    if !matches!(ast, AstNode::Object { .. }) {
+        return Err(HoconError::Parse(ParseError {
+            message: "root must be an object".into(),
+            line: 1,
+            col: 1,
+        }));
     }
+    window::build(ast, opts).map(Tree)
+}
+
+/// Phase 2: resolve a tree; the root object's fields. Under
+/// `allow_unresolved`, a value kept unresolved is a placeholder.
+pub fn resolve_tree(
+    tree: &Tree,
+    opts: &InternalResolveOptions,
+) -> Result<IndexMap<String, HoconValue>, HoconError> {
+    window::resolve(&tree.0, opts)
+}
+
+/// Whether the tree, as the getters see it before resolving, holds a value
+/// that is not resolved.
+pub fn contains_placeholders(tree: &Tree) -> bool {
+    contains_placeholders_in_hocon_map(&pending_view(tree))
+}
+
+/// §8.3 `withFallback` on two trees.
+pub(crate) fn with_fallback_tree(receiver: &Tree, fallback: &Tree) -> Tree {
+    Tree(window::with_fallback(&receiver.0, &fallback.0))
+}
+
+/// A resolved object's values as a tree.
+pub(crate) fn tree_from_values(m: &IndexMap<String, HoconValue>) -> Tree {
+    Tree(window::tree_from_values(m))
+}
+
+/// A tree as public values, each value not resolved yet a placeholder.
+pub(crate) fn pending_view(tree: &Tree) -> IndexMap<String, HoconValue> {
+    window::pending_view(&tree.0)
+}
+
+/// Test support: the kept form (the model corpora's encoding, JSON text) and
+/// written-out weight of `tree` resolved under `opts`.
+#[cfg(feature = "test-support")]
+pub(crate) fn kept_for_test(
+    tree: &Tree,
+    opts: &InternalResolveOptions,
+) -> Result<(String, i64), HoconError> {
+    window::kept_for_test(&tree.0, opts)
 }
 
 /// Binary merge primitive for E12 WithFallback on unresolved trees.
@@ -152,6 +186,7 @@ fn save_fallback_prior(result: &mut types::ResObj, k: &str, prior: types::Resolv
 /// Returns true if `obj` or any nested ResObj contains prior_values entries.
 /// Used by `Config::new_from_res_obj` to determine whether to keep the
 /// unresolved_tree for composition-barrier tracking across future with_fallback calls.
+#[allow(dead_code)]
 pub(crate) fn res_obj_has_priors(obj: &ResObj) -> bool {
     if !obj.prior_values.is_empty() {
         return true;
@@ -176,99 +211,6 @@ fn hocon_value_has_placeholder(v: &crate::value::HoconValue) -> bool {
         HoconValue::Object(inner) => contains_placeholders_in_hocon_map(inner),
         HoconValue::Array(items) => items.iter().any(hocon_value_has_placeholder),
         HoconValue::Scalar(_) => false,
-    }
-}
-
-/// Convert a post-phase-1 `ResObj` to `IndexMap<String, HoconValue>` using
-/// `HoconValue::Placeholder` for unresolved nodes.
-pub(crate) fn res_obj_to_hocon_partial(
-    obj: &ResObj,
-) -> indexmap::IndexMap<String, crate::value::HoconValue> {
-    obj.fields
-        .iter()
-        .map(|(k, v)| (k.clone(), resolver_value_to_hocon(v)))
-        .collect()
-}
-
-fn resolver_value_to_hocon(v: &types::ResolverValue) -> crate::value::HoconValue {
-    use crate::value::{HoconValue, PlaceholderValue};
-    use types::ResolverValue;
-    match v {
-        ResolverValue::Resolved(hv) => hv.clone(),
-        ResolverValue::Subst(s) => {
-            let path = s
-                .segments
-                .iter()
-                .map(|seg| seg.text.as_str())
-                .collect::<Vec<_>>()
-                .join(".");
-            HoconValue::Placeholder(PlaceholderValue {
-                path,
-                optional: s.optional,
-            })
-        }
-        ResolverValue::Concat(_) => HoconValue::Placeholder(PlaceholderValue {
-            path: "<concat>".into(),
-            optional: false,
-        }),
-        ResolverValue::Obj(inner) => HoconValue::Object(res_obj_to_hocon_partial(inner)),
-        ResolverValue::UnresolvedArray(items) => {
-            HoconValue::Array(items.iter().map(resolver_value_to_hocon).collect())
-        }
-    }
-}
-
-/// Convert a `HoconValue` map back to a `ResObj` (inverse of `res_obj_to_hocon_partial`).
-pub(crate) fn hocon_map_to_res_obj(
-    map: &indexmap::IndexMap<String, crate::value::HoconValue>,
-) -> ResObj {
-    let mut obj = ResObj::new();
-    for (k, v) in map {
-        obj.fields.insert(k.clone(), hocon_value_to_resolver(v));
-    }
-    obj
-}
-
-fn hocon_value_to_resolver(v: &crate::value::HoconValue) -> types::ResolverValue {
-    use crate::value::HoconValue;
-    use types::{ResolverValue, SubstPlaceholder};
-    match v {
-        HoconValue::Placeholder(pv) => {
-            // T2 fix: sentinel paths (those beginning with '<') are internal markers
-            // produced by resolver_value_to_hocon for Concat / unresolved-concat
-            // placeholders. They must NOT be reconstructed as substitution keys — doing
-            // so would silently produce a bogus lookup like "${<unresolved-concat>}".
-            // Pass them through as Resolved(Placeholder) so the re-resolution path
-            // (driven by the unresolved_tree preserved by T1) handles them correctly.
-            if pv.path.starts_with('<') {
-                return ResolverValue::Resolved(v.clone());
-            }
-            // Normal substitution placeholder: reconstruct a Subst from the path string.
-            use crate::lexer::Segment;
-            let segments: Vec<Segment> = pv
-                .path
-                .split('.')
-                .map(|part| Segment {
-                    text: part.to_owned(),
-                    line: 0,
-                    col: 0,
-                })
-                .collect();
-            ResolverValue::Subst(SubstPlaceholder {
-                segments,
-                optional: pv.optional,
-                known_absent: false,
-                list_suffix: false,
-                line: 0,
-                col: 0,
-                prefix_len: 0,
-            })
-        }
-        HoconValue::Object(inner) => ResolverValue::Obj(hocon_map_to_res_obj(inner)),
-        HoconValue::Array(items) => {
-            ResolverValue::UnresolvedArray(items.iter().map(hocon_value_to_resolver).collect())
-        }
-        HoconValue::Scalar(_) => ResolverValue::Resolved(v.clone()),
     }
 }
 

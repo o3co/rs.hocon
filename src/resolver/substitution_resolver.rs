@@ -469,6 +469,7 @@ impl<'a> SubstitutionResolver<'a> {
                     return Ok(Some(HoconValue::Placeholder(PlaceholderValue {
                         path: k,
                         optional: false,
+                        kept: Vec::new(),
                     })));
                 }
                 return Err(ResolveError {
@@ -541,6 +542,7 @@ impl<'a> SubstitutionResolver<'a> {
                         return Ok(Some(HoconValue::Placeholder(PlaceholderValue {
                             path: k,
                             optional: false,
+                            kept: Vec::new(),
                         })));
                     }
                     return Err(ResolveError {
@@ -979,6 +981,7 @@ impl<'a> SubstitutionResolver<'a> {
             return Ok(Some(HoconValue::Placeholder(PlaceholderValue {
                 path: key.to_string(),
                 optional: false,
+                kept: Vec::new(),
             })));
         }
 
@@ -1151,6 +1154,7 @@ impl<'a> SubstitutionResolver<'a> {
                 return Ok(Some(HoconValue::Placeholder(PlaceholderValue {
                     path: "<unresolved-concat>".into(),
                     optional: false,
+                    kept: Vec::new(),
                 })));
             }
 
@@ -1186,6 +1190,7 @@ impl<'a> SubstitutionResolver<'a> {
             return Ok(Some(HoconValue::Placeholder(PlaceholderValue {
                 path: "<unresolved-concat>".into(),
                 optional: false,
+                kept: Vec::new(),
             })));
         }
         let s: String = resolved.iter().map(|(v, _)| stringify_value(v)).collect();

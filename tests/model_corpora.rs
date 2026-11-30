@@ -540,51 +540,15 @@ fn plain(v: &HoconValue) -> J {
     }
 }
 
-/// rs.hocon's kept form of `v` in the corpora's encoding (README
-/// "keptForm"): a substitution kept unresolved is `{"$subst": "${a.b}"}`
-/// (`"${?a.b}"` when optional), and a key that starts with `$` gets one more.
-/// rs.hocon keeps one entry per key, so it never writes `$stack` or `$merge`;
-/// it keeps a concatenation kept unresolved as one placeholder without its
-/// pieces, written `{"$other": "concatenation, pieces not kept"}`.
-fn kept_form(v: &HoconValue) -> J {
-    match v {
-        HoconValue::Object(m) => J::Obj(
-            m.iter()
-                .map(|(k, e)| {
-                    let key = if k.starts_with('$') {
-                        format!("${k}")
-                    } else {
-                        k.clone()
-                    };
-                    (key, kept_form(e))
-                })
-                .collect(),
-        ),
-        HoconValue::Array(items) => J::Arr(items.iter().map(kept_form).collect()),
-        HoconValue::Scalar(s) => scalar(&s.raw, &s.value_type),
-        HoconValue::Placeholder(p) => match p.substitution() {
-            Some((path, optional)) => J::obj(&[(
-                "$subst",
-                J::Str(format!("${{{}{path}}}", if optional { "?" } else { "" })),
-            )]),
-            None => J::obj(&[("$other", J::Str("concatenation, pieces not kept".into()))]),
-        },
-        other => J::obj(&[("$other", J::Str(format!("{other:?}")))]),
-    }
-}
-
-/// The written-out weight of rs.hocon's kept form by the corpora's rule
-/// (README "keptWeight", resolution-model §10.3): a scalar 1 + ⌊UTF-8 bytes
-/// of its text / 16⌋, a list 1 + its items, an object 1 + its fields, a kept
-/// substitution 1. rs.hocon has no §10.3 weigher of its own, and keeps no
-/// pieces of a kept concatenation (weighed 1 here) and no §5.5 wrapper, so
-/// there its weight differs.
-fn kept_weight(v: &HoconValue) -> i64 {
-    match v {
-        HoconValue::Object(m) => 1 + m.values().map(kept_weight).sum::<i64>(),
-        HoconValue::Array(items) => 1 + items.iter().map(kept_weight).sum::<i64>(),
-        HoconValue::Scalar(s) => 1 + (s.raw.len() / 16) as i64,
-        _ => 1,
+/// A parse error again, for the resolve step's result.
+fn clone_error(e: &HoconError) -> HoconError {
+    match e {
+        HoconError::Parse(p) => HoconError::Parse(p.clone()),
+        HoconError::Resolve(r) => HoconError::Resolve(r.clone()),
+        HoconError::NotResolved(n) => HoconError::NotResolved(n.clone()),
+        HoconError::Config(c) => HoconError::Config(c.clone()),
+        HoconError::Io(io) => HoconError::Io(std::io::Error::new(io.kind(), io.to_string())),
+        other => HoconError::Io(std::io::Error::other(other.to_string())),
     }
 }
 
@@ -684,11 +648,11 @@ fn mode_failures(mode: &str, want: &J, document: &str) -> Vec<Failure> {
         }
     };
     let au = mode == "allowUnresolved";
-    let got = hocon::parse_string_with_options(
+    let parsed = hocon::parse_string_with_options(
         document,
         ParseOptions::defaults().with_resolve_substitutions(false),
-    )
-    .and_then(|c| {
+    );
+    let got = parsed.as_ref().map_err(clone_error).and_then(|c| {
         c.resolve(
             ResolveOptions::defaults()
                 .with_use_system_environment(false)
@@ -758,19 +722,30 @@ fn mode_failures(mode: &str, want: &J, document: &str) -> Vec<Failure> {
             compare(&mut out, Kind::Getter, &format!("getter {path}"), g, &got);
         }
     }
+    // The kept form and its weight are the resolver's own result, before
+    // conversion to public values (README "keptForm", "keptWeight").
+    let parsed = parsed.expect("the parse succeeded: the resolve did");
+    let (kept, weight) = match hocon::_kept_for_test(&parsed) {
+        Ok(k) => k,
+        Err(e) => {
+            fail(&mut out, Kind::Other, format!("kept form: {e}"));
+            return out;
+        }
+    };
+    let kept = parse_json(&kept).unwrap_or_else(|e| J::Str(format!("bad kept form: {e}")));
     compare(
         &mut out,
         Kind::KeptForm,
         "keptForm",
         want.get("keptForm").unwrap(),
-        &kept_form(&r),
+        &kept,
     );
     compare(
         &mut out,
         Kind::KeptWeight,
         "keptWeight",
         want.get("keptWeight").unwrap(),
-        &J::Num(kept_weight(&r).to_string()),
+        &J::Num(weight.to_string()),
     );
     out
 }
@@ -844,156 +819,50 @@ struct FamilyGap {
 /// exactly their kinds; a record gap wins over its family's gap.
 ///
 /// The §10.3 resolution limits are rs-C's (common/rs_c.rs): these ×4 rings
-/// written twice expect ResolutionLimit; rs.hocon's own bound stops them with
-/// an error that is no limit category.
+/// written twice expect ResolutionLimit and, without the limits, give a value
+/// (small: four reads of the next key per key, six keys). The ×6 rings of
+/// the same family are not run (RS_C_SKIPPED).
 const RECORD_GAPS: &[(&str, &[Kind], &str)] = &[
-    ("duplicate_0475", &[Kind::ErrorCategory], rs_c::RS_C_LIMITS),
-    ("duplicate_0721", &[Kind::ErrorCategory], rs_c::RS_C_LIMITS),
-    ("duplicate_0745", &[Kind::ErrorCategory], rs_c::RS_C_LIMITS),
-    ("duplicate_0887", &[Kind::ErrorCategory], rs_c::RS_C_LIMITS),
+    ("duplicate_0475", &[Kind::ErrorExpected], rs_c::RS_C_LIMITS),
+    ("duplicate_0721", &[Kind::ErrorExpected], rs_c::RS_C_LIMITS),
+    ("duplicate_0745", &[Kind::ErrorExpected], rs_c::RS_C_LIMITS),
+    ("duplicate_0887", &[Kind::ErrorExpected], rs_c::RS_C_LIMITS),
 ];
 
-/// The failures of a family rs.hocon runs.
-const PORT_GAP: &str =
-    "pending the o3co/xx.hocon#67 window port (docs/resolution-model.md): rs.hocon resolves \
-     these documents with its own resolver, not the reference model's";
-
-/// The port checklist of o3co/xx.hocon#67 for rs.hocon, by family.
+/// Families with failing records, by family: since the window core, only the
+/// getters on an unresolved result (the next commit, the getter contract).
 const FAMILY_GAPS: &[FamilyGap] = &[
-    port(
-        "concat-join-set/armed",
-        &[
-            Kind::ErrorExpected,
-            Kind::Json,
-            Kind::Getter,
-            Kind::KeptForm,
-            Kind::KeptWeight,
-        ],
-        724,
-        "d3aa6e2759289f0d",
-    ),
-    port(
-        "concat-join-set/duplicate",
-        &[
-            Kind::ErrorExpected,
-            Kind::Json,
-            Kind::Getter,
-            Kind::KeptForm,
-            Kind::KeptWeight,
-        ],
-        772,
-        "600bcbcb49c3f636",
-    ),
-    port(
-        "concat-join-set/flagged",
-        &[
-            Kind::ErrorExpected,
-            Kind::Json,
-            Kind::Getter,
-            Kind::KeptForm,
-            Kind::KeptWeight,
-        ],
-        988,
-        "9943efbc24c0ed3f",
-    ),
-    port(
-        "concat-join-set/kept",
-        &[
-            Kind::ErrorExpected,
-            Kind::ErrorCategory,
-            Kind::Getter,
-            Kind::KeptForm,
-            Kind::KeptWeight,
-        ],
-        816,
-        "f041909e6b70b976",
-    ),
-    port("concat-join-set/lookback", ALL, 804, "c805297384d80b09"),
-    port(
-        "concat-join-set/precedence",
-        &[
-            Kind::ErrorExpected,
-            Kind::Getter,
-            Kind::KeptForm,
-            Kind::KeptWeight,
-        ],
-        568,
-        "677c3602af840d23",
-    ),
-    port(
-        "concat-join-set/restriction",
-        &[
-            Kind::StepError,
-            Kind::ErrorExpected,
-            Kind::Json,
-            Kind::IsResolved,
-            Kind::Getter,
-            Kind::KeptForm,
-            Kind::KeptWeight,
-        ],
-        773,
-        "ef1b7cf9d721d574",
-    ),
-    port(
-        "concat-join-set/rule0",
-        &[
-            Kind::ErrorExpected,
-            Kind::Json,
-            Kind::Getter,
-            Kind::KeptForm,
-            Kind::KeptWeight,
-        ],
-        589,
-        "8583517b7deb9e52",
-    ),
-    port("sibling-set/i1-lazy-merge", ALL, 362, "6ca3c0acee878fa7"),
-    port("sibling-set/i10-deep-path", ALL, 359, "ef3c4c53b49bc2b6"),
-    port(
-        "sibling-set/i2-restricted-overlay",
-        ALL,
-        379,
-        "e779d315f1275005",
-    ),
-    port("sibling-set/i3-look-back", ALL, 288, "94e908c77c03c003"),
-    port("sibling-set/i4-memo-journal", ALL, 315, "5ac7d4d238f66727"),
-    port("sibling-set/i5-patch", ALL, 372, "b03ecaca639420a1"),
-    port("sibling-set/i6-overlay-keys", ALL, 399, "007f314fd87a83c6"),
-    port("sibling-set/i7-carries", ALL, 298, "78d342a57199b587"),
-    port("sibling-set/i8-parse-writes", ALL, 194, "bbaab37c4756bcfa"),
-    port("sibling-set/i9-self-fold", ALL, 320, "5eb62481c807dc2a"),
-    port(
-        "sibling-set/j10-document-list",
-        ALL,
-        725,
-        "422535e3d48d1729",
-    ),
-    port("sibling-set/ts249", ALL, 3778, "4a2037a083d521c9"),
+    getter_gap("concat-join-set/kept", 13, "23830179bc479f8a"),
+    getter_gap("concat-join-set/lookback", 125, "91c103e92446050d"),
+    getter_gap("concat-join-set/precedence", 15, "267d5919026460f0"),
+    getter_gap("concat-join-set/restriction", 14, "4525ebb8b9c1f920"),
+    getter_gap("concat-join-set/rule0", 3, "b462e4a4aa3f1845"),
+    getter_gap("sibling-set/i1-lazy-merge", 45, "e47bd70f83cc54c4"),
+    getter_gap("sibling-set/i10-deep-path", 21, "f1fc4e3f084d5b3c"),
+    getter_gap("sibling-set/i2-restricted-overlay", 43, "9300b15e5b0a65c7"),
+    getter_gap("sibling-set/i3-look-back", 22, "dab76e9c4cc00da5"),
+    getter_gap("sibling-set/i4-memo-journal", 35, "1d91c84601e4765c"),
+    getter_gap("sibling-set/i5-patch", 49, "ada4f719d827d96d"),
+    getter_gap("sibling-set/i6-overlay-keys", 47, "c29dd69adea9e15c"),
+    getter_gap("sibling-set/i7-carries", 33, "aaf3a1443ceccf09"),
+    getter_gap("sibling-set/i8-parse-writes", 9, "c2afb6be28818eb7"),
+    getter_gap("sibling-set/i9-self-fold", 136, "b09bbe66c29cbcfe"),
+    getter_gap("sibling-set/j10-document-list", 114, "6ed2779bda611b38"),
+    getter_gap("sibling-set/ts249", 891, "676c487939783685"),
 ];
 
-const ALL: &[Kind] = &[
-    Kind::StepError,
-    Kind::ErrorExpected,
-    Kind::ErrorCategory,
-    Kind::Json,
-    Kind::IsResolved,
-    Kind::Getter,
-    Kind::KeptForm,
-    Kind::KeptWeight,
-];
+const GETTER_GAP: &str = "the scalar getters on an unresolved Config: Lightbend's string \
+     getter and its peek through a kept stack (xx.hocon fixture-conventions, Getter \
+     assertions) — the getter-contract commit of the window port";
 
-const fn port(
-    family: &'static str,
-    kinds: &'static [Kind],
-    failing: usize,
-    digest: &'static str,
-) -> FamilyGap {
+const fn getter_gap(family: &'static str, failing: usize, digest: &'static str) -> FamilyGap {
     FamilyGap {
         family,
-        kinds,
+        kinds: &[Kind::Getter],
         failing,
         digest,
         not_run: false,
-        reason: PORT_GAP,
+        reason: GETTER_GAP,
     }
 }
 
@@ -1330,26 +1199,27 @@ fn model_corpora_guards_checks_and_gaps() {
     );
 
     // The kept form and its weight as the corpora encode them (an object 1 +
-    // its fields, a list 1 + its items, a scalar 1 + 16-byte runs of its text): a kept substitution is
-    // {"$subst": "${b}"} (optional "${?b}" is kept only where the model keeps
-    // it), a kept concatenation (rs.hocon keeps no pieces) is "$other", and
-    // a key starting with "$" gets one more.
+    // its fields, a list 1 + its items, a scalar 1 + 16-byte runs of its
+    // text, a kept merge or concatenation 1 + its entries or pieces): a kept
+    // substitution is {"$subst": "${b}"}, a kept concatenation its pieces
+    // unjoined, and a key starting with "$" gets one more.
     let kept = |doc: &str| {
-        let cfg = hocon::parse_string_with_options(
+        let parsed = hocon::parse_string_with_options(
             doc,
             ParseOptions::defaults().with_resolve_substitutions(false),
         )
-        .and_then(|c| {
-            c.resolve(
+        .unwrap();
+        let (form, weight) = hocon::_kept_for_test(&parsed).unwrap();
+        let cfg = parsed
+            .resolve(
                 ResolveOptions::defaults()
                     .with_use_system_environment(false)
                     .with_allow_unresolved(true),
             )
-        })
-        .unwrap();
+            .unwrap();
         (
-            show(&kept_form(&root(&cfg))),
-            kept_weight(&root(&cfg)),
+            show(&parse_json(&form).unwrap()),
+            weight,
             show(&plain(&root(&cfg))),
         )
     };
@@ -1357,7 +1227,12 @@ fn model_corpora_guards_checks_and_gaps() {
     assert_eq!(kept("a = ${b}\n").1, 2);
     assert_eq!(
         kept("a = ${b} x\n").0,
-        r#"{"a":{"$other":"concatenation, pieces not kept"}}"#
+        r#"{"a":{"$concat":[{"$subst":"${b}"}," x"]}}"#
+    );
+    assert_eq!(kept("a = ${b} x\n").1, 1 + (1 + 1 + 1));
+    assert_eq!(
+        kept("a = ${b}\na = {x = 1}\n").0,
+        r#"{"a":{"$stack":[{"x":1},{"$subst":"${b}"}]}}"#
     );
     assert_eq!(kept("\"$k\" = 1\n\"x.y\" = 2\n").0, r#"{"$$k":1,"x.y":2}"#);
     assert_eq!(kept("\"$k\" = 1\n\"x.y\" = 2\n").2, r#"{"$k":1,"x.y":2}"#);

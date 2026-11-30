@@ -26,8 +26,8 @@ use crate::error::ResolveError;
 use crate::value::{ScalarType, ScalarValue};
 
 use super::values::{
-    addr, carries_stack, field_resolved, is_inert, is_resolved, stack_ignores_fallbacks, Lst, Path,
-    Slot, Stack, Subst, Unresolved, Val,
+    addr, carries_stack, field_resolved, is_inert, stack_ignores_fallbacks, Lst, Path, Slot, Subst,
+    Unresolved, Val,
 };
 
 /// The keys of an overlay that an outer one walked first: the outer list and
@@ -977,14 +977,4 @@ pub(crate) fn consolidate(
         }
     }
     Ok(out)
-}
-
-/// Whether two stacks are the same instance.
-pub(crate) fn same_stack(a: &Stack, b: &Stack) -> bool {
-    Rc::ptr_eq(a, b)
-}
-
-#[allow(dead_code)]
-fn _assert_is_resolved_used(v: &Val) -> bool {
-    is_resolved(v)
 }

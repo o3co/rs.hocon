@@ -8,10 +8,55 @@ use indexmap::IndexMap;
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlaceholderValue {
-    /// The dot-separated substitution path (e.g. `"db.host"`).
+    /// The dot-separated substitution path (e.g. `"db.host"`), or
+    /// `"<concat>"` / `"<merge>"` when this stands for a concatenation or a
+    /// merge kept unresolved.
     pub(crate) path: String,
     /// Whether this was an optional substitution (`${?x}` vs `${x}`).
     pub(crate) optional: bool,
+    /// What is kept here, entry by entry, top first: one value, or every
+    /// entry of a field that kept several (resolution-model §8.2). The
+    /// getters walk it (Lightbend's peek through a delayed merge).
+    pub(crate) kept: Vec<Kept>,
+}
+
+/// A value kept unresolved under `allow_unresolved`, or not resolved yet, as
+/// the getters see it (resolution-model §8.2; xx.hocon fixture-conventions
+/// "Getter assertions").
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Kept {
+    Scalar(ScalarValue),
+    List(Vec<Kept>),
+    /// An object: each field's stack, top first, and whether it ignores
+    /// fallbacks (§1.2).
+    Obj {
+        fields: IndexMap<String, Vec<Kept>>,
+        flag: bool,
+    },
+    Subst {
+        path: String,
+        optional: bool,
+    },
+    /// A concatenation, its pieces not joined.
+    Concat(Vec<Kept>),
+    /// A merge stack kept as a value of its own, top first.
+    Merge(Vec<Kept>),
+}
+
+impl PlaceholderValue {
+    /// A placeholder for `kept` (a stack, top first).
+    pub(crate) fn of(kept: Vec<Kept>) -> PlaceholderValue {
+        let (path, optional) = match kept.as_slice() {
+            [Kept::Subst { path, optional }] => (path.clone(), *optional),
+            [Kept::Concat(_)] => ("<concat>".to_string(), false),
+            _ => ("<merge>".to_string(), false),
+        };
+        PlaceholderValue {
+            path,
+            optional,
+            kept,
+        }
+    }
 }
 
 #[cfg(feature = "test-support")]
@@ -24,9 +69,9 @@ impl PlaceholderValue {
     /// result resolved with `allow_unresolved`.
     #[doc(hidden)]
     pub fn substitution(&self) -> Option<(&str, bool)> {
-        match self.path.as_str() {
-            "<concat>" | "<unresolved-concat>" => None,
-            path => Some((path, self.optional)),
+        match self.kept.as_slice() {
+            [Kept::Subst { path, optional }] => Some((path, *optional)),
+            _ => None,
         }
     }
 }

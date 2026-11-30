@@ -25,9 +25,10 @@ pub struct Config {
     pub(crate) parse_base_dir: Option<PathBuf>,
     /// User-visible source name carried for error messages (from ParseOptions).
     pub(crate) origin_description: Option<String>,
-    /// Pre-resolution ResObj with prior_values; used by resolve() / resolve_with().
-    /// None for fully-resolved Configs.
-    pub(crate) unresolved_tree: Option<crate::resolver::types::ResObj>,
+    /// The document tree this Config was parsed into, every assignment kept
+    /// (resolution-model §2): what `resolve`, `resolve_with` and
+    /// `with_fallback` work on. None for a Config built from values.
+    pub(crate) tree: Option<crate::resolver::Tree>,
 }
 
 impl PartialEq for Config {
@@ -48,7 +49,7 @@ impl Config {
             resolved: true,
             parse_base_dir: None,
             origin_description: None,
-            unresolved_tree: None,
+            tree: None,
         }
     }
 
@@ -62,37 +63,50 @@ impl Config {
             resolved: true,
             parse_base_dir: None,
             origin_description,
-            unresolved_tree: None,
+            tree: None,
         }
     }
 
-    /// Create an unresolved `Config` from a `ResObj` tree.
-    /// `resolved` is derived from actual tree content so a deferred parse of a
+    /// Create a `Config` from a document tree not resolved yet. `resolved`
+    /// is derived from the tree's content, so a deferred parse of a
     /// substitution-free document still reports `is_resolved() = true`.
-    pub(crate) fn new_from_res_obj(
-        tree: crate::resolver::types::ResObj,
+    pub(crate) fn new_from_tree(
+        tree: crate::resolver::Tree,
         parse_base_dir: Option<PathBuf>,
         origin_description: Option<String>,
     ) -> Self {
-        let root = crate::resolver::res_obj_to_hocon_partial(&tree);
+        let root = crate::resolver::pending_view(&tree);
         let resolved = !crate::resolver::contains_placeholders_in_hocon_map(&root);
-        // Keep the ResObj in unresolved_tree if either:
-        // - There are placeholders (resolved=false), OR
-        // - There are prior_values anywhere in the tree (composition barrier info
-        //   for future with_fallback calls). This ensures barriers survive when
-        //   the merged config is placeholder-free.
-        let has_priors = crate::resolver::res_obj_has_priors(&tree);
         Self {
             root,
             resolved,
             parse_base_dir,
             origin_description,
-            unresolved_tree: if resolved && !has_priors {
-                None
-            } else {
-                Some(tree)
-            },
+            tree: Some(tree),
         }
+    }
+
+    /// This Config's tree: its own, or one built from its values.
+    fn tree_or_values(&self) -> crate::resolver::Tree {
+        match &self.tree {
+            Some(t) => t.clone(),
+            None => crate::resolver::tree_from_values(&self.root),
+        }
+    }
+
+    fn internal_opts(
+        &self,
+        opts: &crate::options::ResolveOptions,
+    ) -> crate::resolver::InternalResolveOptions {
+        let env: std::collections::HashMap<String, String> = if opts.use_system_environment {
+            crate::sysenv::vars().collect()
+        } else {
+            std::collections::HashMap::new()
+        };
+        crate::resolver::InternalResolveOptions::new(env)
+            .with_base_dir_opt(self.parse_base_dir.clone())
+            .with_allow_unresolved(opts.allow_unresolved)
+            .with_use_system_environment(opts.use_system_environment)
     }
 
     /// Returns `true` if the config's value tree contains no unresolved
@@ -111,9 +125,10 @@ impl Config {
 
     /// Perform substitution resolution, producing a fully resolved `Config`.
     ///
-    /// Idempotent on already-resolved Configs. On unresolved Configs, runs
-    /// `resolver::resolve_tree` (phase 2) on the stored `unresolved_tree`
-    /// (priors preserved for S13a self-ref) or reconstructed ResObj.
+    /// Idempotent on already-resolved Configs. On unresolved Configs, resolves
+    /// the document tree kept since the parse (every assignment of every key,
+    /// so a look-back sees a key's earlier values), or one built from the
+    /// values.
     ///
     /// With `opts.use_system_environment` (the default), the process
     /// environment is consulted for `${VAR}`. Entries whose name or value is
@@ -123,71 +138,28 @@ impl Config {
         &self,
         opts: crate::options::ResolveOptions,
     ) -> Result<Config, crate::error::HoconError> {
-        use crate::error::{HoconError, ParseError};
         if self.is_resolved() {
             return Ok(Config {
                 root: self.root.clone(),
                 resolved: true,
                 parse_base_dir: self.parse_base_dir.clone(),
                 origin_description: self.origin_description.clone(),
-                unresolved_tree: None,
+                tree: self.tree.clone(),
             });
         }
 
-        let tree = match &self.unresolved_tree {
-            Some(t) => t.clone(),
-            None => crate::resolver::hocon_map_to_res_obj(&self.root),
-        };
-
-        let env: std::collections::HashMap<String, String> = if opts.use_system_environment {
-            crate::sysenv::vars().collect()
-        } else {
-            std::collections::HashMap::new()
-        };
-        let internal_opts = crate::resolver::InternalResolveOptions::new(env)
-            .with_base_dir_opt(self.parse_base_dir.clone())
-            .with_allow_unresolved(opts.allow_unresolved)
-            .with_use_system_environment(opts.use_system_environment);
-
-        // T1+T2 fix: clone the pre-resolution tree before consuming it.
-        // If resolution produces a still-unresolved output (allow_unresolved=true
-        // with remaining placeholders), we store this pre-resolution tree as
-        // unresolved_tree instead of reconstructing it from the HoconValue output.
-        // Reconstruction via hocon_map_to_res_obj loses ConcatPlaceholder structure
-        // (concat becomes a sentinel Placeholder), so subsequent with_fallback() /
-        // resolve() cycles would fail to re-resolve concat values (T2 root cause).
-        // The pre-resolution tree retains all Concat/Subst structure for correct
-        // re-resolution once missing values become available.
-        let pre_resolution_tree = if opts.allow_unresolved {
-            Some(tree.clone())
-        } else {
-            None
-        };
-
-        let resolved_value = crate::resolver::resolve_tree(tree, &internal_opts)?;
-        match resolved_value {
-            HoconValue::Object(fields) => {
-                let resolved = !crate::resolver::contains_placeholders_in_hocon_map(&fields);
-                let unresolved_tree = if resolved {
-                    None
-                } else {
-                    // Use the pre-resolution tree (retains ConcatPlaceholder structure).
-                    pre_resolution_tree
-                };
-                Ok(Config {
-                    root: fields,
-                    resolved,
-                    parse_base_dir: self.parse_base_dir.clone(),
-                    origin_description: self.origin_description.clone(),
-                    unresolved_tree,
-                })
-            }
-            _ => Err(HoconError::Parse(ParseError {
-                message: "root must be an object".into(),
-                line: 1,
-                col: 1,
-            })),
-        }
+        let tree = self.tree_or_values();
+        let fields = crate::resolver::resolve_tree(&tree, &self.internal_opts(&opts))?;
+        let resolved = !crate::resolver::contains_placeholders_in_hocon_map(&fields);
+        Ok(Config {
+            root: fields,
+            resolved,
+            parse_base_dir: self.parse_base_dir.clone(),
+            origin_description: self.origin_description.clone(),
+            // Still unresolved (allow_unresolved): the tree resolves again
+            // once the missing values are there.
+            tree: if resolved { None } else { Some(tree) },
+        })
     }
 
     /// Resolve substitutions using `source` for lookup; source keys NOT in result.
@@ -209,7 +181,7 @@ impl Config {
         source: &Config,
         opts: crate::options::ResolveOptions,
     ) -> Result<Config, crate::error::HoconError> {
-        use crate::error::{HoconError, ParseError};
+        use crate::error::HoconError;
         if !source.is_resolved() {
             return Err(HoconError::NotResolved(NotResolvedError {
                 path: "<source>".into(),
@@ -222,69 +194,25 @@ impl Config {
                 resolved: true,
                 parse_base_dir: self.parse_base_dir.clone(),
                 origin_description: self.origin_description.clone(),
-                unresolved_tree: None,
+                tree: self.tree.clone(),
             });
         }
 
         // Snapshot receiver key shape BEFORE merge.
         let receiver_root_snapshot = self.root.clone();
 
-        let recv_obj = match &self.unresolved_tree {
-            Some(t) => t.clone(),
-            None => crate::resolver::hocon_map_to_res_obj(&self.root),
-        };
-        let src_obj = crate::resolver::hocon_map_to_res_obj(&source.root);
-        let merged = crate::resolver::merge_unresolved(recv_obj, src_obj);
-
-        let env: std::collections::HashMap<String, String> = if opts.use_system_environment {
-            crate::sysenv::vars().collect()
-        } else {
-            std::collections::HashMap::new()
-        };
-        let internal_opts = crate::resolver::InternalResolveOptions::new(env)
-            .with_base_dir_opt(self.parse_base_dir.clone())
-            .with_allow_unresolved(opts.allow_unresolved)
-            .with_use_system_environment(opts.use_system_environment);
-
-        // T1+T2 fix (resolve_with): same as resolve() — clone pre-resolution merged
-        // tree before consuming it, so that ConcatPlaceholder structure is preserved
-        // for re-resolution when allow_unresolved=true leaves placeholders.
-        let pre_resolution_tree = if opts.allow_unresolved {
-            Some(merged.clone())
-        } else {
-            None
-        };
-
-        let resolved_value = crate::resolver::resolve_tree(merged, &internal_opts)?;
-
-        let filtered = match resolved_value {
-            HoconValue::Object(mut fields) => {
-                // Recursive filter using receiver's pre-merge shape.
-                filter_hocon_object_by_receiver(&mut fields, &receiver_root_snapshot);
-                fields
-            }
-            _ => {
-                return Err(HoconError::Parse(ParseError {
-                    message: "root must be an object".into(),
-                    line: 1,
-                    col: 1,
-                }));
-            }
-        };
-
-        let resolved = !crate::resolver::contains_placeholders_in_hocon_map(&filtered);
-        let unresolved_tree = if resolved {
-            None
-        } else {
-            // Use the pre-resolution tree (retains ConcatPlaceholder structure).
-            pre_resolution_tree
-        };
+        let merged =
+            crate::resolver::with_fallback_tree(&self.tree_or_values(), &source.tree_or_values());
+        let mut fields = crate::resolver::resolve_tree(&merged, &self.internal_opts(&opts))?;
+        // Recursive filter using receiver's pre-merge shape.
+        filter_hocon_object_by_receiver(&mut fields, &receiver_root_snapshot);
+        let resolved = !crate::resolver::contains_placeholders_in_hocon_map(&fields);
         Ok(Config {
-            root: filtered,
+            root: fields,
             resolved,
             parse_base_dir: self.parse_base_dir.clone(),
             origin_description: self.origin_description.clone(),
-            unresolved_tree,
+            tree: if resolved { None } else { Some(merged) },
         })
     }
 
@@ -574,20 +502,14 @@ impl Config {
     /// ```
     ///
     /// Accepts both resolved and unresolved operands (E12 decision 5).
-    /// Non-object collision captures fallback value as prior for S13a
-    /// cross-layer self-reference. Result is resolved iff merged tree
-    /// contains no placeholders.
+    /// The receiver's assignments go on top of the fallback's, key by key
+    /// (resolution-model §8.3), so a look-back in the receiver sees the
+    /// fallback's value. Result is resolved iff the merged tree contains no
+    /// placeholders.
     pub fn with_fallback(&self, fallback: &Config) -> Config {
-        let recv_obj = match &self.unresolved_tree {
-            Some(t) => t.clone(),
-            None => crate::resolver::hocon_map_to_res_obj(&self.root),
-        };
-        let fb_obj = match &fallback.unresolved_tree {
-            Some(t) => t.clone(),
-            None => crate::resolver::hocon_map_to_res_obj(&fallback.root),
-        };
-        let merged = crate::resolver::merge_unresolved(recv_obj, fb_obj);
-        Config::new_from_res_obj(
+        let merged =
+            crate::resolver::with_fallback_tree(&self.tree_or_values(), &fallback.tree_or_values());
+        Config::new_from_tree(
             merged,
             self.parse_base_dir.clone(),
             self.origin_description.clone(),

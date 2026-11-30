@@ -9,12 +9,89 @@
 //!   keeps between parse and resolve.
 //! - [`values`] / [`objects`]: the resolver's own values (§1), the lazy
 //!   objects and the merge and join rules (§1.3, §2.1, §5.5, §10.2).
+//! - [`views`]: look-back views (§4); [`memo`]: the memo journal (§5).
+//! - [`resolve`]: walking stacks, lookup, cycles (§3, §6, §7.2, §8.2).
+//! - [`task`]: recursion on the heap, so no document exhausts a thread's
+//!   stack.
+//! - [`convert`]: translation to and from the public value types, at this
+//!   boundary only.
 
-// Wired in by the next commits of the window port.
-#![allow(dead_code)]
+mod build;
+mod convert;
+mod doc;
+mod key;
+mod memo;
+mod objects;
+mod resolve;
+mod task;
+mod values;
+mod views;
 
-pub(crate) mod build;
-pub(crate) mod doc;
-pub(crate) mod key;
-pub(crate) mod objects;
-pub(crate) mod values;
+use indexmap::IndexMap;
+
+use crate::error::HoconError;
+use crate::parser::AstNode;
+use crate::value::HoconValue;
+
+use super::types::InternalResolveOptions;
+
+pub(crate) use doc::DObj as Tree;
+
+/// A document's tree, every assignment kept (phase 1).
+pub(crate) fn build(ast: AstNode, opts: &InternalResolveOptions) -> Result<Tree, HoconError> {
+    build::Builder::new(opts).build(ast)
+}
+
+/// Resolve a tree (phase 2): the root object's fields as public values; under
+/// `allow_unresolved` a value kept unresolved is a placeholder.
+pub(crate) fn resolve(
+    tree: &Tree,
+    opts: &InternalResolveOptions,
+) -> Result<IndexMap<String, HoconValue>, HoconError> {
+    let root = resolve_model(tree, opts)?;
+    Ok(convert::to_hocon_fields(&root))
+}
+
+fn resolve_model(
+    tree: &Tree,
+    opts: &InternalResolveOptions,
+) -> Result<std::rc::Rc<objects::Obj>, HoconError> {
+    let r = resolve::Resolver::new(
+        convert::load(tree),
+        resolve::Options {
+            env: opts.env.clone(),
+            use_env: opts.use_system_environment,
+            allow_unresolved: opts.allow_unresolved,
+        },
+    );
+    r.resolve()
+}
+
+/// §8.3 `withFallback`: the receiver's assignments on top, its keys first.
+pub(crate) fn with_fallback(receiver: &Tree, fallback: &Tree) -> Tree {
+    doc::merge_trees(receiver, fallback)
+}
+
+/// A resolved object as a tree (a Config without a tree of its own).
+pub(crate) fn tree_from_values(m: &IndexMap<String, HoconValue>) -> Tree {
+    doc::from_hocon_map(m)
+}
+
+/// A tree not resolved yet as public values, each value that is not
+/// resolved a placeholder.
+pub(crate) fn pending_view(tree: &Tree) -> IndexMap<String, HoconValue> {
+    convert::pending_view(tree)
+}
+
+/// Test support (the model-corpora runner): the kept form, as JSON text in
+/// the corpora's encoding, and the written-out weight of `tree` resolved
+/// under `opts`.
+#[cfg(feature = "test-support")]
+pub(crate) fn kept_for_test(
+    tree: &Tree,
+    opts: &InternalResolveOptions,
+) -> Result<(String, i64), HoconError> {
+    let root = resolve_model(tree, opts)?;
+    let v = values::Val::Obj(root);
+    Ok((convert::kept_form_json(&v), convert::written_weight(&v)))
+}
