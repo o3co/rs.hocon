@@ -118,6 +118,10 @@ const XX125: &str = "#67 / #125 window step (a): resolved values memoized per va
      not per path (resolve-memo), and a stack that re-enters its own object (E23, \
      stack-override) — pending rs window port (o3co/xx.hocon#67)";
 
+const XX188: &str = "E23 rule 1 (o3co/xx.hocon#188, resolution-model §6.3): a cycle whose \
+     closing substitution is required passes out to the first optional member further out, \
+     which gives MISSING — window step (b), xx#188; port pending";
+
 const XX67: &str = "resolution-model (o3co/xx.hocon#67, #125–#128 window): merge stacks, \
      look-back views, restricted lookup, memo and the interim cycle rule — pending rs window \
      port";
@@ -138,7 +142,7 @@ const KNOWN_GAPS: &[Gap] = &[
     ("include-optional-prior/io18", Mismatch, XX115),
     ("include-optional-prior/io19", Accepted, XX115),
     ("include-optional-prior/io20", Mismatch, XX115),
-    // resolution-model (72)
+    // resolution-model (73)
     ("resolution-model/rv005", Mismatch, XX67),
     ("resolution-model/rv011", Accepted, XX67),
     ("resolution-model/rv012", Rejected, XX67),
@@ -186,6 +190,9 @@ const KNOWN_GAPS: &[Gap] = &[
     ("resolution-model/rv117", Accepted, XX67),
     ("resolution-model/rv118", Accepted, XX67),
     ("resolution-model/rv120", Accepted, XX67),
+    // Published by o3co/xx.hocon#188 (renamed from rv121-e23-x5-pending-step-b,
+    // which is skipped): until it merges, not on disk.
+    ("resolution-model/rv121", Rejected, XX188),
     ("resolution-model/rv122", Accepted, XX67),
     ("resolution-model/rv123", Accepted, XX67),
     ("resolution-model/rv124", Rejected, XX67),
