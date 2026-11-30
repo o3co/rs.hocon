@@ -190,8 +190,8 @@ const KNOWN_GAPS: &[Gap] = &[
     ("resolution-model/rv117", Accepted, XX67),
     ("resolution-model/rv118", Accepted, XX67),
     ("resolution-model/rv120", Accepted, XX67),
-    // Published by o3co/xx.hocon#188 (renamed from rv121-e23-x5-pending-step-b,
-    // which is skipped): until it merges, not on disk.
+    // Published by o3co/xx.hocon#188 (renamed from rv121-e23-x5-pending-step-b);
+    // must be on disk (PUBLISHED_GAPS).
     ("resolution-model/rv121", Rejected, XX188),
     ("resolution-model/rv122", Accepted, XX67),
     ("resolution-model/rv123", Accepted, XX67),
@@ -251,6 +251,12 @@ const KNOWN_GAPS: &[Gap] = &[
     ("subst-removed-target/rq39", Mismatch, XX123),
     ("subst-removed-target/rq40", Accepted, XX123),
 ];
+
+/// Known gaps whose xx.hocon PR has merged. Each must be on disk as a case
+/// this file runs: a key that is not on disk would otherwise count as not yet
+/// published, so a rename or removal in xx.hocon would silently stop testing
+/// the gap.
+const PUBLISHED_GAPS: &[&str] = &["resolution-model/rv121"];
 
 /// The groups this file runs: every directory under `tests/testdata/hocon/`
 /// that is neither [`DEDICATED`] nor [`INPUTS_ONLY`]. Fails when the fetched
@@ -377,6 +383,15 @@ fn corpus_fixtures() {
         })
         .collect();
     fixtures::check_keys_on_disk("corpus", &on_disk, KNOWN_GAPS.iter().map(|(k, _, _)| *k));
+    let unpublished: Vec<&str> = PUBLISHED_GAPS
+        .iter()
+        .copied()
+        .filter(|k| !on_disk.iter().any(|c| c == k))
+        .collect();
+    assert!(
+        unpublished.is_empty(),
+        "published known gaps not on disk as a run case (renamed or removed in xx.hocon?): {unpublished:?}"
+    );
     fixtures::run_all("corpus", &cases, |case| {
         let (group, stem) = (case.split_once('/').unwrap().0.to_owned(), case.to_owned());
         // A thread with the 8 MiB a main thread gets: the resolution-limit
