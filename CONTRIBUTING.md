@@ -69,6 +69,11 @@ cargo test --test lightbend_test
 All pull requests must pass `cargo test`, `cargo test --features serde` and
 `cargo test --all-features`.
 
+The Test workflow also runs nightly on `develop` (schedule), so a change to
+xx.hocon `main` that breaks this crate shows up within a day. GitHub disables
+scheduled workflows after 60 days without repository activity; if the nightly
+stops, re-enable it in the Actions tab.
+
 ## Code Style
 
 - **Format**: Run `cargo fmt` before committing. CI enforces `cargo fmt --check`.
