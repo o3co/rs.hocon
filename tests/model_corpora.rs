@@ -851,30 +851,14 @@ fn record_failures(rec: &Record, budget: Duration, run: ModeRun) -> Vec<Failure>
 /// so any record that starts or stops failing, or fails with another set of
 /// kinds, fails the run, even where the count stays the same. `not_run` gaps
 /// the whole family without running it (too slow for CI before the port).
-///
-/// A family whose records o3co/xx.hocon#188 changes pins its failing records
-/// in both states, each named: `failing` and `digest` on xx main's records
-/// ([`PRE_XX188`]), `xx188` on #188's ([`XX188_STATE`]). Either passes and
-/// nothing else does, and every such family of a run must be in the same
-/// state. Once #188 merges, its numbers move into `failing` and `digest`, and
-/// `xx188` goes.
 struct FamilyGap {
     family: &'static str,
     kinds: &'static [Kind],
     failing: usize,
     digest: &'static str,
-    xx188: Option<(usize, &'static str)>,
     not_run: bool,
     reason: &'static str,
 }
-
-/// xx main's records of a family o3co/xx.hocon#188 changes.
-const PRE_XX188: &str = "pre-step-(b) records (xx.hocon#188 not merged)";
-
-/// The same family's records as o3co/xx.hocon#188 (window step (b), E23
-/// rule 1) publishes them: 496 records in 10 sibling-set families change
-/// their expected outcome.
-const XX188_STATE: &str = "step-(b) records (xx.hocon#188, E23 rule 1)";
 
 /// Records gapped one by one (a family whose failures are mixed), with
 /// exactly their kinds; a record gap wins over its family's gap.
@@ -973,68 +957,28 @@ const FAMILY_GAPS: &[FamilyGap] = &[
         589,
         "8583517b7deb9e52",
     ),
-    port_xx188(
-        "sibling-set/i1-lazy-merge",
-        ALL,
-        (378, "8a015872d9b3d7eb"),
-        (362, "6ca3c0acee878fa7"),
-    ),
-    port_xx188(
-        "sibling-set/i10-deep-path",
-        ALL,
-        (363, "bd192521d10c7bb9"),
-        (359, "ef3c4c53b49bc2b6"),
-    ),
-    port_xx188(
+    port("sibling-set/i1-lazy-merge", ALL, 362, "6ca3c0acee878fa7"),
+    port("sibling-set/i10-deep-path", ALL, 359, "ef3c4c53b49bc2b6"),
+    port(
         "sibling-set/i2-restricted-overlay",
         ALL,
-        (379, "78c923e2bbbdd37a"),
-        (379, "e779d315f1275005"),
+        379,
+        "e779d315f1275005",
     ),
     port("sibling-set/i3-look-back", ALL, 288, "94e908c77c03c003"),
-    port_xx188(
-        "sibling-set/i4-memo-journal",
-        ALL,
-        (319, "56ef5d87b11b5fa2"),
-        (315, "5ac7d4d238f66727"),
-    ),
-    port_xx188(
-        "sibling-set/i5-patch",
-        ALL,
-        (372, "ff7cc6d8a5115c9d"),
-        (372, "b03ecaca639420a1"),
-    ),
-    port_xx188(
-        "sibling-set/i6-overlay-keys",
-        ALL,
-        (406, "a7215c96bd69d250"),
-        (399, "007f314fd87a83c6"),
-    ),
-    port_xx188(
-        "sibling-set/i7-carries",
-        ALL,
-        (304, "9d8fe47d70cb0fae"),
-        (298, "78d342a57199b587"),
-    ),
+    port("sibling-set/i4-memo-journal", ALL, 315, "5ac7d4d238f66727"),
+    port("sibling-set/i5-patch", ALL, 372, "b03ecaca639420a1"),
+    port("sibling-set/i6-overlay-keys", ALL, 399, "007f314fd87a83c6"),
+    port("sibling-set/i7-carries", ALL, 298, "78d342a57199b587"),
     port("sibling-set/i8-parse-writes", ALL, 194, "bbaab37c4756bcfa"),
-    port_xx188(
-        "sibling-set/i9-self-fold",
-        ALL,
-        (320, "9adc87862181947d"),
-        (320, "5eb62481c807dc2a"),
-    ),
-    port_xx188(
+    port("sibling-set/i9-self-fold", ALL, 320, "5eb62481c807dc2a"),
+    port(
         "sibling-set/j10-document-list",
         ALL,
-        (726, "e21def2fbc45b3cb"),
-        (725, "422535e3d48d1729"),
+        725,
+        "422535e3d48d1729",
     ),
-    port_xx188(
-        "sibling-set/ts249",
-        ALL,
-        (3771, "b84c3ba6611e0c10"),
-        (3778, "4a2037a083d521c9"),
-    ),
+    port("sibling-set/ts249", ALL, 3778, "4a2037a083d521c9"),
 ];
 
 const ALL: &[Kind] = &[
@@ -1059,23 +1003,8 @@ const fn port(
         kinds,
         failing,
         digest,
-        xx188: None,
         not_run: false,
         reason: PORT_GAP,
-    }
-}
-
-/// [`port`] for a family o3co/xx.hocon#188 changes: its failing records
-/// pinned on xx main's records and on #188's, each (count, digest).
-const fn port_xx188(
-    family: &'static str,
-    kinds: &'static [Kind],
-    pre: (usize, &'static str),
-    xx188: (usize, &'static str),
-) -> FamilyGap {
-    FamilyGap {
-        xx188: Some(xx188),
-        ..port(family, kinds, pre.0, pre.1)
     }
 }
 
@@ -1140,16 +1069,15 @@ fn record_gap_verdict(name: &str, kinds: &[Kind], reason: &str, fs: &[Failure]) 
     })
 }
 
-/// A family's results against its gaps: no problem when every record passes
-/// or fails exactly as a gap says. For a family pinned in two states, also
-/// the state its failing records match.
+/// A family's results against its gaps: empty when every record passes or
+/// fails exactly as a gap says.
 fn family_problems(
     family: &str,
     gap: Option<&FamilyGap>,
     record_gaps: &[(&str, &[Kind], &str)],
     recs: &[Record],
     results: &[Vec<Failure>],
-) -> (Vec<String>, Option<&'static str>) {
+) -> Vec<String> {
     let mut out = vec![];
     let mut gapped_recs = vec![];
     let mut gapped_results = vec![];
@@ -1181,81 +1109,37 @@ fn family_problems(
             }
         }
     }
-    let Some(g) = gap else { return (out, None) };
+    let Some(g) = gap else { return out };
     let failing = gapped_results.iter().filter(|fs| !fs.is_empty()).count();
     if failing == 0 {
         out.push(format!(
             "{family}: listed as a known gap but every record passes — remove the entry ({})",
             g.reason
         ));
-        return (out, None);
+        return out;
+    }
+    if failing != g.failing {
+        out.push(format!(
+            "{family}: known gap says {} records fail, {failing} do — update the count ({})",
+            g.failing, g.reason
+        ));
     }
     let digest = failing_digest(&gapped_recs, &gapped_results);
-    let mut state = None;
-    match g.xx188 {
-        None => {
-            if failing != g.failing {
-                out.push(format!(
-                    "{family}: known gap says {} records fail, {failing} do — update the count ({})",
-                    g.failing, g.reason
-                ));
-            }
-            if digest != g.digest {
-                out.push(format!(
-                    "{family}: the failing records changed (digest {}, now {digest}, {failing} records): a record started or stopped \
-                     failing, or fails with other kinds — update the entry ({}); they are now:\n{}",
-                    g.digest,
-                    g.reason,
-                    failing_lines(&gapped_recs, &gapped_results).join("\n")
-                ));
-            }
-        }
-        Some((xx188_failing, xx188_digest)) => {
-            let pinned = [
-                (PRE_XX188, g.failing, g.digest),
-                (XX188_STATE, xx188_failing, xx188_digest),
-            ];
-            match pinned.iter().find(|(_, n, d)| *n == failing && *d == digest) {
-                Some((name, _, _)) => state = Some(*name),
-                None => out.push(format!(
-                    "{family}: the failing records ({failing}, digest {digest}) are in neither pinned state \
-                     ({PRE_XX188}: {}, digest {}; {XX188_STATE}: {xx188_failing}, digest {xx188_digest}): \
-                     a record started or stopped failing, or fails with other kinds — update the entry ({}); \
-                     they are now:\n{}",
-                    g.failing,
-                    g.digest,
-                    g.reason,
-                    failing_lines(&gapped_recs, &gapped_results).join("\n")
-                )),
-            }
-        }
+    if digest != g.digest {
+        out.push(format!(
+            "{family}: the failing records changed (digest {}, now {digest}, {failing} records): a record started or stopped \
+             failing, or fails with other kinds — update the entry ({}); they are now:\n{}",
+            g.digest,
+            g.reason,
+            failing_lines(&gapped_recs, &gapped_results).join("\n")
+        ));
     }
     for k in g.kinds {
         if !seen.contains(k) {
             out.push(format!("{family}: the known gap lists {k:?}, which no record fails with any more — remove it ({})", g.reason));
         }
     }
-    (out, state)
-}
-
-/// A problem when the families pinned in two states ([`FamilyGap::xx188`])
-/// are not all in the same one: each state is one xx.hocon tree, so a mix is
-/// neither.
-fn mixed_states(states: &[(String, &'static str)]) -> Option<String> {
-    let mut by_state: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (family, state) in states {
-        by_state.entry(state).or_default().push(family);
-    }
-    (by_state.len() > 1).then(|| {
-        let each: Vec<String> = by_state
-            .iter()
-            .map(|(state, families)| format!("{state}: {}", families.join(", ")))
-            .collect();
-        format!(
-            "the families o3co/xx.hocon#188 changes are in different states, which no xx.hocon tree has: {}",
-            each.join("; ")
-        )
-    })
+    out
 }
 
 // ── the corpus ───────────────────────────────────────────────────────────
@@ -1282,7 +1166,6 @@ fn model_corpora() {
     let mut families = BTreeSet::new();
     let mut problems = vec![];
     let mut tally = vec![];
-    let mut states = vec![];
     for set in &known {
         let dir = root.join(set);
         let shards = set_shards(&dir).unwrap_or_else(|e| panic!("{e}"));
@@ -1315,12 +1198,7 @@ fn model_corpora() {
             let failing = results.iter().filter(|f| !f.is_empty()).count();
             eprintln!("{family}: {} records, {failing} fail", recs.len());
             tally.push(format!("{family}: {} records, {failing} fail", recs.len()));
-            let (p, state) = family_problems(&family, gap, RECORD_GAPS, &recs, &results);
-            problems.extend(p);
-            if let Some(state) = state {
-                eprintln!("{family}: failing records match the {state}");
-                states.push((family.clone(), state));
-            }
+            problems.extend(family_problems(&family, gap, RECORD_GAPS, &recs, &results));
         }
     }
     for (name, _, _) in RECORD_GAPS {
@@ -1344,7 +1222,6 @@ fn model_corpora() {
             ));
         }
     }
-    problems.extend(mixed_states(&states));
     eprintln!("model corpora:\n  {}", tally.join("\n  "));
     assert!(
         problems.is_empty(),
@@ -1537,14 +1414,10 @@ fn model_corpora_guards_checks_and_gaps() {
         kinds,
         failing: 1,
         digest,
-        xx188: None,
         not_run: false,
         reason: "synthetic",
     };
-    assert_eq!(
-        family_problems("f", Some(&gap(&[Kind::Json])), &[], &recs, &failed),
-        (vec![], None)
-    );
+    assert!(family_problems("f", Some(&gap(&[Kind::Json])), &[], &recs, &failed).is_empty());
     let cases: Vec<FamilyCase> = vec![
         (None, failed.clone(), "f_0001: failed checks:"),
         (
@@ -1579,50 +1452,10 @@ fn model_corpora_guards_checks_and_gaps() {
         ),
     ];
     for (g, results, want) in cases {
-        let p = family_problems("f", g.as_ref(), &[], &recs, &results)
-            .0
-            .join("\n");
+        let p = family_problems("f", g.as_ref(), &[], &recs, &results).join("\n");
         assert!(p.contains(want), "problems = {p:?}, want {want:?}");
     }
-    let p = family_problems("f", None, &[("f_0002", &[Kind::Json], "x")], &recs, &failed).0;
+    let p = family_problems("f", None, &[("f_0002", &[Kind::Json], "x")], &recs, &failed);
     assert_eq!(p.len(), 2, "{p:?}");
     assert!(p[1].contains("f_0002: listed as a known gap but passes"));
-
-    // A family o3co/xx.hocon#188 changes: its failing records pinned in both
-    // states, each named; either passes and nothing else does.
-    let other = vec![vec![], json()];
-    let other_digest: &'static str = Box::leak(failing_digest(&recs, &other).into_boxed_str());
-    let two_states = FamilyGap {
-        xx188: Some((1, other_digest)),
-        ..gap(&[Kind::Json])
-    };
-    assert_eq!(
-        family_problems("f", Some(&two_states), &[], &recs, &failed),
-        (vec![], Some(PRE_XX188))
-    );
-    assert_eq!(
-        family_problems("f", Some(&two_states), &[], &recs, &other),
-        (vec![], Some(XX188_STATE))
-    );
-    for results in [vec![json(), json()], vec![two.clone(), vec![]]] {
-        let (p, state) = family_problems("f", Some(&two_states), &[], &recs, &results);
-        assert_eq!(state, None);
-        assert!(
-            p.iter().any(|p| p.contains("are in neither pinned state")),
-            "problems = {p:?}"
-        );
-    }
-    let (p, state) = family_problems("f", Some(&two_states), &[], &recs, &[vec![], vec![]]);
-    assert_eq!(state, None);
-    assert!(p[0].contains("listed as a known gap but every record passes"));
-    // Every such family of a run in the same state.
-    let fam = |f: &str, s| (f.to_string(), s);
-    assert_eq!(
-        mixed_states(&[fam("a", PRE_XX188), fam("b", PRE_XX188)]),
-        None
-    );
-    assert_eq!(mixed_states(&[fam("a", XX188_STATE)]), None);
-    assert!(mixed_states(&[fam("a", PRE_XX188), fam("b", XX188_STATE)])
-        .unwrap()
-        .contains("are in different states"));
 }
