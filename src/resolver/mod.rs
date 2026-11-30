@@ -1,9 +1,10 @@
 mod fold_self_ref;
-mod include_loader;
+pub(crate) mod include_loader;
 mod structure_builder;
 mod substitution_resolver;
 pub mod types;
 mod utils;
+pub(crate) mod window;
 
 use crate::error::ResolveError;
 use crate::parser::AstNode;

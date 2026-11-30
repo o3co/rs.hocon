@@ -6,6 +6,17 @@ use super::structure_builder::StructureBuilder;
 use super::types::{IncludeKey, InternalResolveOptions, ResObj, ResolverValue};
 use super::utils::deep_merge_res_obj_into;
 
+/// What an include reads: a parsed HOCON (or JSON) document with the
+/// options its own includes resolve against, or a `.properties` file's
+/// values. The include loader finds, reads and parses; the structure builder
+/// turns a source into its tree.
+pub(crate) enum Source {
+    Ast(crate::parser::AstNode, Box<InternalResolveOptions>),
+    Properties(indexmap::IndexMap<String, HoconValue>),
+}
+
+/// The old builder's view of [`load_include_sources`]: the sources built and
+/// merged in order.
 pub(crate) fn load_include(
     include_path: &str,
     required: bool,
@@ -15,6 +26,54 @@ pub(crate) fn load_include(
     opts: &InternalResolveOptions,
     _path_prefix: &[String],
 ) -> Result<ResObj, ResolveError> {
+    let mut sources = load_include_sources(include_path, required, is_file, line, col, opts)?;
+    if sources.len() == 1 {
+        return build_source(sources.pop().expect("one source"));
+    }
+    let mut merged = ResObj::new();
+    for src in sources {
+        let obj = build_source(src)?;
+        // Extension-probe merge: substitutions inside an included file
+        // are still file-local at this stage (relativization happens at
+        // the caller side after the file group merges complete). Pass
+        // empty prefix so fold uses bare-leaf keys.
+        deep_merge_res_obj_into(&mut merged, obj, &[]).map_err(|mut e| {
+            // A merge error has no position of its own.
+            if e.line == 0 {
+                e.line = line;
+                e.col = col;
+            }
+            e
+        })?;
+    }
+    Ok(merged)
+}
+
+fn build_source(src: Source) -> Result<ResObj, ResolveError> {
+    match src {
+        Source::Properties(fields) => {
+            let mut obj = ResObj::new();
+            for (k, v) in fields {
+                obj.fields.insert(k, ResolverValue::Resolved(v));
+            }
+            Ok(obj)
+        }
+        Source::Ast(ast, child_opts) => StructureBuilder::new(&child_opts).build(ast, &[]),
+    }
+}
+
+/// The sources an `include` reads, in the order they merge (a later one
+/// on top): one file, or for a path without an extension each of its
+/// `.properties`, `.json` and `.conf` that exists. None for a missing
+/// optional include.
+pub(crate) fn load_include_sources(
+    include_path: &str,
+    required: bool,
+    is_file: bool,
+    line: usize,
+    col: usize,
+    opts: &InternalResolveOptions,
+) -> Result<Vec<Source>, ResolveError> {
     // file() includes resolve relative to CWD (or as absolute), NOT relative
     // to the including file's directory.  Bare includes use the including
     // file's base_dir (falling back to CWD when there is none).
@@ -34,7 +93,7 @@ pub(crate) fn load_include(
     if has_extension {
         // Exact path: try only this candidate, silently ignore if file not found (unless required)
         return match load_single_include(&abs_path, opts) {
-            Ok(obj) => Ok(obj),
+            Ok(src) => Ok(vec![src]),
             Err(_) if !abs_path.exists() => {
                 if required {
                     return Err(ResolveError {
@@ -44,7 +103,7 @@ pub(crate) fn load_include(
                         col,
                     });
                 }
-                Ok(ResObj::new())
+                Ok(Vec::new())
             }
             Err(e) => Err(e),
         };
@@ -52,26 +111,11 @@ pub(crate) fn load_include(
 
     // No extension: probe and merge in .properties, .json, .conf order; later merges win, so .conf has highest precedence
     let extensions = ["properties", "json", "conf"];
-    let mut merged = ResObj::new();
-    let mut found_any = false;
+    let mut found = Vec::new();
     for ext in &extensions {
         let candidate = abs_path.with_extension(ext);
         match load_single_include(&candidate, opts) {
-            Ok(obj) => {
-                found_any = true;
-                // Extension-probe merge: substitutions inside an included file
-                // are still file-local at this stage (relativization happens at
-                // the caller side after the file group merges complete). Pass
-                // empty prefix so fold uses bare-leaf keys.
-                deep_merge_res_obj_into(&mut merged, obj, &[]).map_err(|mut e| {
-                    // A merge error has no position of its own.
-                    if e.line == 0 {
-                        e.line = line;
-                        e.col = col;
-                    }
-                    e
-                })?;
-            }
+            Ok(src) => found.push(src),
             Err(e) => {
                 if candidate.exists() {
                     // File exists but parsing failed — propagate the error
@@ -82,8 +126,8 @@ pub(crate) fn load_include(
         }
     }
 
-    if found_any {
-        Ok(merged)
+    if !found.is_empty() {
+        Ok(found)
     } else if required {
         Err(ResolveError {
             message: format!("required include file not found: {}", abs_path.display()),
@@ -93,14 +137,14 @@ pub(crate) fn load_include(
         })
     } else {
         // Missing includes silently ignored per HOCON spec
-        Ok(ResObj::new())
+        Ok(Vec::new())
     }
 }
 
 fn load_single_include(
     candidate: &std::path::Path,
     opts: &InternalResolveOptions,
-) -> Result<ResObj, ResolveError> {
+) -> Result<Source, ResolveError> {
     // Circular include detection — check against IncludeKey::Path entries
     let candidate_key = IncludeKey::Path(candidate.to_path_buf());
     if opts.include_stack.contains(&candidate_key) {
@@ -128,13 +172,9 @@ fn load_single_include(
             col: 0,
         })?;
         if let HoconValue::Object(fields) = hv {
-            let mut obj = ResObj::new();
-            for (k, v) in fields {
-                obj.fields.insert(k, ResolverValue::Resolved(v));
-            }
-            return Ok(obj);
+            return Ok(Source::Properties(fields));
         }
-        return Ok(ResObj::new());
+        return Ok(Source::Properties(indexmap::IndexMap::new()));
     }
 
     let tokens = crate::lexer::tokenize(&content).map_err(|e| ResolveError {
@@ -182,7 +222,7 @@ fn load_single_include(
         child_opts.package_registry = opts.package_registry.clone();
     }
 
-    StructureBuilder::new(&child_opts).build(ast, &[])
+    Ok(Source::Ast(ast, Box::new(child_opts)))
 }
 
 /// Load a `package(...)` include — E11.
@@ -199,6 +239,21 @@ pub(crate) fn load_package_include(
     col: usize,
     opts: &InternalResolveOptions,
 ) -> Result<ResObj, ResolveError> {
+    build_source(load_package_source(
+        identifier, file, required, line, col, opts,
+    )?)
+}
+
+/// The source a `package(...)` include reads (E11).
+#[cfg(feature = "include-package")]
+pub(crate) fn load_package_source(
+    identifier: &str,
+    file: &str,
+    required: bool,
+    line: usize,
+    col: usize,
+    opts: &InternalResolveOptions,
+) -> Result<Source, ResolveError> {
     // Cycle detection (E11 decision 8)
     let key = IncludeKey::Package {
         identifier: identifier.to_string(),
@@ -271,5 +326,5 @@ pub(crate) fn load_package_include(
     child_opts.include_stack = opts.include_stack.clone();
     child_opts.include_stack.push(key);
 
-    StructureBuilder::new(&child_opts).build(ast, &[])
+    Ok(Source::Ast(ast, Box::new(child_opts)))
 }
