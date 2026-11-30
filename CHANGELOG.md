@@ -78,6 +78,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`"0.5"`, not `".5"`), a `0.5`-style number as go, ts and py produce.
   Lexemes HOCON already reads as numbers (`1.`, `1.50`, `1e5`) are kept as
   written.
+- **A long chain of `+=` appends to one key aborted the process
+  ([#220](https://github.com/o3co/rs.hocon/issues/220)).** `a = []` followed
+  by `a += 1`, `a += 2`, … overflowed the stack (`fatal runtime error: stack
+  overflow`, `SIGABRT`) at about 4,000 lines on a 2 MiB thread stack (what
+  Rust gives a spawned thread) in a release build, at 16,000 on 8 MiB, and
+  sooner in a debug build. Many includes that each append to the same list
+  build the same chain. `a += x` is `a = ${?a} [x]`, and each line folded the
+  key's previous value into the new one a level deeper, so the resolver's
+  recursive walks went as deep as the chain was long.
+  - When a line starts with the self-reference, as `+=`, `a = ${a} [x]` and
+    `s = ${?s} x` do, the previous value's pieces now go in its place instead
+    of nesting, so the chain stays one level deep however long it is. Such a
+    chain that crashed now loads; one that loaded before reads the same
+    value. This applies when the splice provably resolves the same way: the
+    chain has a list or object literal (every `+=` does), or the rest of the
+    line is plain text.
+  - Every other chain nests one level per line: the self-reference later in
+    the line (`a = [x] ${?a}`), inside an object or list
+    (`o = { prev = ${?o} }`, `a = [${?a}, x]`), or first but with no list or
+    object literal and a substitution after it (`s = ${?s} ${x}`). Past 1,000
+    levels it is now a `HoconError::Resolve` `self-referential value too deep
+    to resolve` naming the key, at the line (or include) that passes the
+    limit, instead of an abort. The check is deliberately conservative: it
+    counts a level that the fold may later remove (a splice, or a
+    `${key.x}` that picks a shallow part), so once the key's previous value
+    is close to 1,000 levels deep it can reject a line that would not have
+    deepened it. It never lets a chain past 1,000. Why 1,000:
+    theoretically, the stack one level costs times the levels allowed has to
+    fit the 2 MiB that Rust gives a spawned thread, with a margin. A level is
+    a handful of resolver frames, about 0.5–1 KiB in a release build, so
+    1,000 levels theoretically use at most about 1 MiB, half of that stack.
+
+  **Behaviour change.** Every config that loaded before reads the same,
+  except a chain of the second kind more than 1,000 levels deep on one key,
+  such as `a = [x] ${?a}`, `o = { prev = ${?o} }` or `s = ${?s} ${x}`
+  written more than 1,000 times. It could load before on a large enough
+  stack, and now gets the error. `+=` chains never count towards the limit.
+  A document whose
+  chain of the first kind already failed may report a different one of its
+  errors, or the same error at the position of a later line; with
+  `allow_unresolved`, one whose failing chain also holds a missing
+  substitution may now load unresolved and fail when resolved later.
+
 - **A substitution cycle written twice aborted the process
   ([#199](https://github.com/o3co/rs.hocon/issues/199)).** `a = ${?b}` /
   `b = ${?a}` written twice overflowed the stack (`fatal runtime error: stack
