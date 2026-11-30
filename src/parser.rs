@@ -164,7 +164,23 @@ pub fn parse_tokens(tokens: &[Token]) -> Result<AstNode, ParseError> {
             _ => unreachable!("parse_array returns AstNode::Array"),
         }
     } else {
-        parser.parse_object(false)
+        // S3.4: an unbraced root ends at EOF. parse_object(false) also stops
+        // at a `}`, which has no open brace to match here; without this check
+        // everything after it was silently dropped (rs.hocon#211). Lightbend:
+        // "unbalanced close brace '}' with no open brace". The loop leaves
+        // only at Eof or RBrace, so anything left here is that `}`.
+        let root = parser.parse_object(false)?;
+        parser.skip(&[TokenKind::Newline]);
+        if parser.peek_kind() != TokenKind::Eof {
+            debug_assert_eq!(parser.peek_kind(), TokenKind::RBrace);
+            let pos = parser.current_pos();
+            return Err(ParseError {
+                message: "unbalanced close brace '}' with no open brace".to_string(),
+                line: pos.line,
+                col: pos.col,
+            });
+        }
+        Ok(root)
     }
 }
 
