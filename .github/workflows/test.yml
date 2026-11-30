@@ -34,8 +34,9 @@ jobs:
       # outside the coverage run; every other `cargo test` here skips the
       # corpus test (`--exact --skip model_corpora`; its guard tests still
       # run). rs.hocon's resolution is deterministic Rust with no platform-,
-      # toolchain- or feature-dependent code on this path (only
-      # `include-package` and `serde` are gated, and the corpora use neither),
+      # toolchain- or feature-dependent code on this path (of the gated
+      # features only `include-package` and `serde` touch it, and the corpora
+      # use neither; the `adapters-*` features are format ingestion),
       # so the corpus outcomes are theoretically platform-, version- and
       # feature-independent; the ordinary fixtures still run on every leg.
       - run: cargo test -- --exact --skip model_corpora
