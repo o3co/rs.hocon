@@ -2,7 +2,9 @@ use crate::lexer::Segment;
 use crate::value::HoconValue;
 use indexmap::IndexMap;
 
+use super::fold_self_ref::{check_fold_depth, check_known_absent_fold_depth};
 use super::types::{ResObj, ResolverValue};
+use crate::error::ResolveError;
 
 /// Compare two segment slices by `text` only, ignoring source positions.
 /// Used for self-reference detection in substitution resolution and for
@@ -86,7 +88,15 @@ fn as_res_obj(val: &ResolverValue) -> Option<ResObj> {
     }
 }
 
-pub(crate) fn deep_merge_res_obj_into(dst: &mut ResObj, src: ResObj, path_prefix: &[String]) {
+/// Fails only when a merged `+=` chain nests past
+/// [`MAX_SELF_REF_CHAIN_DEPTH`](crate::depth::MAX_SELF_REF_CHAIN_DEPTH)
+/// (rs#220). The error has no position (line and column 0); the caller adds
+/// the include's.
+pub(crate) fn deep_merge_res_obj_into(
+    dst: &mut ResObj,
+    src: ResObj,
+    path_prefix: &[String],
+) -> Result<(), ResolveError> {
     let ResObj {
         fields: src_fields,
         prior_values: src_priors,
@@ -116,6 +126,7 @@ pub(crate) fn deep_merge_res_obj_into(dst: &mut ResObj, src: ResObj, path_prefix
             // lookback target — resolve_subst hits the "no prior" error.
             if let Some(old) = dst.fields.get(&k) {
                 let prior_existing = dst.prior_values.get(&k).cloned();
+                check_fold_depth(old, &full_key, prior_existing.as_ref(), 0, 0)?;
                 if let Some(prior) = super::fold_self_ref::fold_or_skip_prior(
                     old,
                     &full_key,
@@ -148,7 +159,7 @@ pub(crate) fn deep_merge_res_obj_into(dst: &mut ResObj, src: ResObj, path_prefix
                     dst.prior_values.insert(k.clone(), prior_self_ref_free);
                 }
             }
-            deep_merge_res_obj_into(&mut dst_obj, src_obj, &child_prefix);
+            deep_merge_res_obj_into(&mut dst_obj, src_obj, &child_prefix)?;
             dst.fields.insert(k, ResolverValue::Obj(dst_obj));
             continue;
         }
@@ -171,23 +182,24 @@ pub(crate) fn deep_merge_res_obj_into(dst: &mut ResObj, src: ResObj, path_prefix
             } else {
                 let dst_old = dst.fields.get(&k).cloned().unwrap();
                 let dst_prior = dst.prior_values.get(&k).cloned();
+                check_fold_depth(&dst_old, &full_key, dst_prior.as_ref(), 0, 0)?;
                 if let Some(dst_folded) = super::fold_self_ref::fold_or_skip_prior(
                     &dst_old,
                     &full_key,
                     dst_prior.as_ref(),
                 ) {
-                    if let Some(src_prior) = src_priors.get(&k) {
-                        dst.prior_values.insert(
-                            k.clone(),
+                    let prior = match src_priors.get(&k) {
+                        Some(src_prior) => {
+                            check_known_absent_fold_depth(src_prior, &full_key, &dst_folded)?;
                             super::fold_self_ref::fold_known_absent_self_ref(
                                 src_prior,
                                 &full_key,
                                 &dst_folded,
-                            ),
-                        );
-                    } else {
-                        dst.prior_values.insert(k.clone(), dst_folded);
-                    }
+                            )
+                        }
+                        None => dst_folded,
+                    };
+                    dst.prior_values.insert(k.clone(), prior);
                 }
                 // dst_folded == None only when dst's value is a *required*
                 // self-ref with no prior — unreachable through `+=` (which
@@ -212,6 +224,7 @@ pub(crate) fn deep_merge_res_obj_into(dst: &mut ResObj, src: ResObj, path_prefix
     // chained off it, the merged value still traces to dst's reset — the union
     // is the correct reset set either way.
     dst.reset_keys.extend(src_reset_keys);
+    Ok(())
 }
 
 /// Relativize all substitution paths in a ResolverValue tree by prepending the given prefix.
@@ -411,7 +424,7 @@ mod tests {
         let src_a = obj_with(vec![("b", ResolverValue::Obj(inner_b))], vec![], &["b"]);
         let src = obj_with(vec![("a", ResolverValue::Obj(src_a))], vec![], &["a"]);
 
-        deep_merge_res_obj_into(&mut dst, src, &[]);
+        deep_merge_res_obj_into(&mut dst, src, &[]).unwrap();
 
         // The outer prior saved at `a` must be self-ref-free at every depth.
         let saved = dst
