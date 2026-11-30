@@ -3,7 +3,7 @@ TESTDATA_REF   := main
 TESTDATA_DIR   := tests/testdata/hocon
 EXPECTED_DIR   := tests/testdata/expected
 # A fetched subdir used as the "fixtures already present" sentinel. Nothing
-# under tests/testdata/{hocon,expected,format-ingestion,emitter-roundtrip}/ is
+# under tests/testdata/{hocon,expected,format-ingestion,emitter-roundtrip,model-corpora}/ is
 # committed: xx.hocon is their only source, and every fixture test enumerates
 # the fetched directories (an empty or missing one fails the test).
 FETCH_SENTINEL := $(TESTDATA_DIR)/concat-errors
@@ -27,6 +27,7 @@ testdata:
 	fi; \
 	if [ -f .xx-hocon-version ] && [ -d "$(EXPECTED_DIR)" ] && [ -d "$(FETCH_SENTINEL)" ] && \
 	   [ -d tests/testdata/emitter-roundtrip ] && [ -d tests/testdata/format-ingestion ] && \
+	   [ -d tests/testdata/model-corpora ] && \
 	   [ "$$sha" = "$$(cat .xx-hocon-version)" ]; then \
 	  echo "Fixtures up to date ($$sha)"; \
 	  exit 0; \
@@ -48,6 +49,8 @@ testdata:
 	  rm -rf tests/testdata/emitter-roundtrip; \
 	  cp -R "$$tmpdir/testdata/emitter-roundtrip" tests/testdata/emitter-roundtrip; \
 	fi; \
+	rm -rf tests/testdata/model-corpora; \
+	cp -R "$$tmpdir/testdata/model-corpora" tests/testdata/model-corpora; \
 	printf '%s\n' "$$sha" > .xx-hocon-version; \
 	echo "Done. Fetched $$sha"
 

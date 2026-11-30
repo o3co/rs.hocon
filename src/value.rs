@@ -14,6 +14,23 @@ pub struct PlaceholderValue {
     pub(crate) optional: bool,
 }
 
+#[cfg(feature = "test-support")]
+impl PlaceholderValue {
+    /// The substitution kept unresolved: its dot-separated path (`"db.host"`)
+    /// and whether it is optional, or `None` when this placeholder stands for
+    /// a concatenation kept unresolved (whose pieces are not kept here). Not
+    /// part of the API: built only with the test-only feature `test-support`,
+    /// for the model-corpora runner (`tests/model_corpora.rs`), which walks a
+    /// result resolved with `allow_unresolved`.
+    #[doc(hidden)]
+    pub fn substitution(&self) -> Option<(&str, bool)> {
+        match self.path.as_str() {
+            "<concat>" | "<unresolved-concat>" => None,
+            path => Some((path, self.optional)),
+        }
+    }
+}
+
 /// A resolved HOCON value.
 ///
 /// This is the tree that [`Config`](crate::Config) wraps. You normally interact
