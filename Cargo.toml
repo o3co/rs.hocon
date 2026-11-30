@@ -23,6 +23,10 @@ name = "hocon"
 default = []
 serde = ["dep:serde", "dep:serde_json"]
 include-package = []
+# Test-only accessors for the model-corpora runner (tests/model_corpora.rs).
+# Never enabled by default and nothing a user should turn on: the dev-dependency
+# on this package below enables it for the test builds only.
+test-support = []
 
 # Format adapters. Each is opt-in so the default build still depends on
 # indexmap alone; properties, env and json5 need nothing extra.
@@ -56,6 +60,9 @@ toml = { version = "~1.0", optional = true }
 yaml-rust2 = { version = "0.11", optional = true }
 
 [dev-dependencies]
+# This package itself, with the test-only accessors (feature test-support), so
+# every test build has them and no normal build or published crate does.
+hocon-parser = { path = ".", features = ["test-support"] }
 criterion = { version = "0.5", features = ["html_reports"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

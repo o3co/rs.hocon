@@ -297,6 +297,7 @@ name = "hocon-parser"
 version = "1.10.0"
 dependencies = [
  "criterion",
+ "hocon-parser",
  "indexmap",
  "serde",
  "serde_json",
