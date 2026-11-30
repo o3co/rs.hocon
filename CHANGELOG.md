@@ -18,7 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   substitution looks back at the part of its own field's stack below it,
   instead of the single saved "prior" value the resolver kept before. rs now
   gives every outcome py.hocon and ts.hocon give on the shared fixtures and
-  the model corpora. Lightbend 1.4.10 is the oracle; where it gives no
+  the model corpora, apart from the §10.3 limit cases (rs-C, below), two
+  documents with an escaped surrogate pair that rs does not parse yet
+  (xx.hocon#134), and five number getters on padded or fractional strings
+  (dr63–dr66, dr72; xx.hocon#171). Lightbend 1.4.10 is the oracle; where it gives no
   deterministic answer, E23 decides (rule 0: a field with one assignment
   makes no look-back; rule 1: a cycle that only an optional closes drops the
   first optional further out than its closing substitution; rule 2: the

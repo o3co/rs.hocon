@@ -31,6 +31,13 @@ pub struct Config {
     pub(crate) tree: Option<crate::resolver::Tree>,
 }
 
+// A Config may be shared across threads: the document tree it keeps is plain
+// owned data (the resolver's Rc-based values live only inside one resolve).
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Config>();
+};
+
 impl PartialEq for Config {
     fn eq(&self, other: &Self) -> bool {
         self.root == other.root

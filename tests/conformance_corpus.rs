@@ -383,6 +383,23 @@ fn corpus_fixtures() {
         unpublished.is_empty(),
         "published known gaps not on disk as a run case (renamed or removed in xx.hocon?): {unpublished:?}"
     );
+    // The RS_C_LIMITS gaps are exactly rs_c::RS_C_GAPS's corpus cases.
+    let mut ours: Vec<&str> = KNOWN_GAPS
+        .iter()
+        .filter(|(_, _, r)| *r == RS_C)
+        .map(|(k, _, _)| *k)
+        .collect();
+    let mut listed: Vec<&str> = rs_c::RS_C_GAPS
+        .iter()
+        .copied()
+        .filter(|k| k.contains('/'))
+        .collect();
+    ours.sort_unstable();
+    listed.sort_unstable();
+    assert_eq!(
+        ours, listed,
+        "the corpus's RS_C_LIMITS gaps differ from rs_c::RS_C_GAPS"
+    );
     let waiting: Vec<&str> = rs_c::RS_C_SKIPPED
         .iter()
         .map(|(k, _)| *k)

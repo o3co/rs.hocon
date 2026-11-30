@@ -14,16 +14,17 @@ mod rs_c;
 
 #[test]
 fn rs_c_skips_block_a_release() {
+    let waiting: Vec<&str> = rs_c::RS_C_SKIPPED
+        .iter()
+        .map(|(n, _)| *n)
+        .chain(rs_c::RS_C_GAPS.iter().copied())
+        .collect();
     assert!(
-        rs_c::RS_C_SKIPPED.is_empty() || env!("CARGO_PKG_VERSION") == rs_c::DEVELOP_VERSION,
-        "version {} with {} case(s) still skipped for the §10.3 port (rs-C): {:?} — rs-C \
-         must merge before a release",
+        waiting.is_empty() || env!("CARGO_PKG_VERSION") == rs_c::DEVELOP_VERSION,
+        "version {} with {} case(s) still skipped or gapped for the §10.3 port (rs-C): \
+         {waiting:?} — rs-C must merge before a release",
         env!("CARGO_PKG_VERSION"),
-        rs_c::RS_C_SKIPPED.len(),
-        rs_c::RS_C_SKIPPED
-            .iter()
-            .map(|(n, _)| *n)
-            .collect::<Vec<_>>()
+        waiting.len(),
     );
 }
 
@@ -34,5 +35,14 @@ fn rs_c_skips_are_unique_and_explained() {
     let n = names.len();
     names.dedup();
     assert_eq!(names.len(), n, "a case is listed twice");
+    let mut gaps = rs_c::RS_C_GAPS.to_vec();
+    gaps.sort_unstable();
+    let g = gaps.len();
+    gaps.dedup();
+    assert_eq!(gaps.len(), g, "a gap is listed twice");
+    assert!(
+        gaps.iter().all(|x| !rs_c::skipped(x)),
+        "a case is both skipped and gapped"
+    );
     assert!(rs_c::RS_C_SKIPPED.iter().all(|(_, why)| !why.is_empty()));
 }

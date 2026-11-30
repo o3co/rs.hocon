@@ -1033,6 +1033,24 @@ fn model_corpora() {
             problems.extend(family_problems(&family, gap, RECORD_GAPS, &recs, &results));
         }
     }
+    // The RS_C_LIMITS record gaps are exactly rs_c::RS_C_GAPS's records.
+    let mut ours: Vec<&str> = RECORD_GAPS
+        .iter()
+        .filter(|(_, _, r)| *r == rs_c::RS_C_LIMITS)
+        .map(|(n, _, _)| *n)
+        .collect();
+    let mut listed: Vec<&str> = rs_c::RS_C_GAPS
+        .iter()
+        .copied()
+        .filter(|n| !n.contains('/'))
+        .collect();
+    ours.sort_unstable();
+    listed.sort_unstable();
+    if ours != listed {
+        problems.push(format!(
+            "the RS_C_LIMITS record gaps {ours:?} differ from rs_c::RS_C_GAPS {listed:?}"
+        ));
+    }
     for (name, _) in rs_c::RS_C_SKIPPED {
         let record = !name.contains('/') && !name.contains("::");
         if record && !names.contains_key(*name) {

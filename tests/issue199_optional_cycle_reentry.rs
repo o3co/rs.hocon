@@ -24,7 +24,12 @@ mod rs_c;
 
 /// A test that waits for the §10.3 port (rs-C) is not run (`common/rs_c.rs`).
 fn waits_for_rs_c(test: &str) -> bool {
-    rs_c::skipped(&format!("issue199_optional_cycle_reentry::{test}"))
+    let name = format!("issue199_optional_cycle_reentry::{test}");
+    let skip = rs_c::skipped(&name);
+    if skip {
+        eprintln!("KNOWN GAP, NOT RUN {name}: {}", rs_c::RS_C_LIMITS);
+    }
+    skip
 }
 
 use std::path::PathBuf;

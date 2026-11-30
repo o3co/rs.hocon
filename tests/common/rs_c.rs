@@ -13,10 +13,13 @@
 //!
 //! [`RS_C_SKIPPED`] lists every case that is not run until then, by name,
 //! each because theory says it does unbounded (or not cheaply bounded) work
-//! without the limits. rs-C turns each back on and empties the table;
-//! `rs_c_skips_block_a_release` (tests/rs_c_skips.rs) fails once the
-//! package version moves past [`DEVELOP_VERSION`] with the table non-empty,
-//! so no release ships with a case still skipped.
+//! without the limits. [`RS_C_GAPS`] lists the cases that run as typed gaps
+//! under [`RS_C_LIMITS`] (they finish, with a value where a limit stops
+//! them). rs-C empties both; `rs_c_skips_block_a_release`
+//! (tests/rs_c_skips.rs) fails once the package version moves past
+//! [`DEVELOP_VERSION`] with either non-empty, so no release ships with a
+//! limit case skipped or gapped. Each runner checks that its RS_C_LIMITS
+//! gaps are exactly the ones listed here.
 //!
 //! Include with `#[path = "common/rs_c.rs"] mod rs_c;`.
 
@@ -67,6 +70,18 @@ pub const RS_C_SKIPPED: &[(&str, &str)] = &[
         "a dense 10-key cycle written twice (far past dense5's 424,733 lookups) and a \
          doubling string ring; they passed only by the old work and value budgets (rs#199)",
     ),
+];
+
+/// Cases that run as typed gaps under [`RS_C_LIMITS`]: `group/id` for a
+/// corpus fixture (its gap in tests/conformance_corpus.rs), the record name
+/// for a model-corpora record (its gap in tests/model_corpora.rs).
+pub const RS_C_GAPS: &[&str] = &[
+    "resolution-model/rv142",
+    "resolution-model/rv147",
+    "duplicate_0475",
+    "duplicate_0721",
+    "duplicate_0745",
+    "duplicate_0887",
 ];
 
 /// Whether `name` waits for rs-C (and is not run).
