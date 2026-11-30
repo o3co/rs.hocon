@@ -3,7 +3,9 @@ use crate::lexer::Segment;
 use crate::parser::{AstField, AstNode};
 use crate::value::{HoconValue, ScalarValue};
 
-use super::fold_self_ref::{contains_self_ref, fold_nested_self_refs, fold_or_skip_prior};
+use super::fold_self_ref::{
+    check_fold_depth, contains_self_ref, fold_nested_self_refs, fold_or_skip_prior,
+};
 use super::include_loader::load_include;
 #[cfg(feature = "include-package")]
 use super::include_loader::load_package_include;
@@ -66,7 +68,7 @@ impl<'a> StructureBuilder<'a> {
                 if !path_prefix.is_empty() {
                     relativize_res_obj(&mut included, path_prefix);
                 }
-                deep_merge_res_obj_into(obj, included, path_prefix);
+                merge_at(obj, included, path_prefix, pos.line, pos.col)?;
                 return Ok(());
             }
 
@@ -86,7 +88,7 @@ impl<'a> StructureBuilder<'a> {
                 if !path_prefix.is_empty() {
                     relativize_res_obj(&mut included, path_prefix);
                 }
-                deep_merge_res_obj_into(obj, included, path_prefix);
+                merge_at(obj, included, path_prefix, pos.line, pos.col)?;
                 return Ok(());
             }
 
@@ -231,6 +233,13 @@ impl<'a> StructureBuilder<'a> {
             } else {
                 ex
             };
+            check_fold_depth(
+                prior_input,
+                &full_key,
+                old_prior.as_ref(),
+                field.pos.line,
+                field.pos.col,
+            )?;
             if let Some(prior) = fold_or_skip_prior(prior_input, &full_key, old_prior.as_ref()) {
                 obj.prior_values.insert(head.clone(), prior);
             }
@@ -239,7 +248,13 @@ impl<'a> StructureBuilder<'a> {
         // Deep merge if both are ResObj
         if let (Some(ResolverValue::Obj(_)), ResolverValue::Obj(new_obj)) = (&existing, &new_val) {
             if let Some(ResolverValue::Obj(existing_obj)) = obj.fields.get_mut(&head) {
-                deep_merge_res_obj_into(existing_obj, new_obj.clone(), &child_prefix);
+                merge_at(
+                    existing_obj,
+                    new_obj.clone(),
+                    &child_prefix,
+                    field.pos.line,
+                    field.pos.col,
+                )?;
                 return Ok(());
             }
         }
@@ -327,4 +342,29 @@ impl<'a> StructureBuilder<'a> {
             ))),
         }
     }
+}
+
+/// `deep_merge_res_obj_into`, with the position of the include or assignment
+/// that started the merge given to its error (which has none of its own).
+///
+/// Out of line so that `apply_field`, which recurses once per level of the
+/// document, keeps the frame it had: a document
+/// [`MAX_DOCUMENT_DEPTH`](crate::depth::MAX_DOCUMENT_DEPTH) deep has to
+/// resolve on a 2 MiB stack in a debug build too, and that leaves little room
+/// per level (rs#220 added the error here and overflowed it at first).
+#[inline(never)]
+fn merge_at(
+    dst: &mut ResObj,
+    src: ResObj,
+    path_prefix: &[String],
+    line: usize,
+    col: usize,
+) -> Result<(), ResolveError> {
+    deep_merge_res_obj_into(dst, src, path_prefix).map_err(|mut e| {
+        if e.line == 0 {
+            e.line = line;
+            e.col = col;
+        }
+        e
+    })
 }

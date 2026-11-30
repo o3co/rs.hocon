@@ -52,3 +52,36 @@ pub(crate) const MAX_PATH_SEGMENTS: usize = 64;
 /// Ceiling on object/array nesting in a document. See the module docs for why
 /// this crate caps what the siblings catch, and why the number is 128.
 pub(crate) const MAX_DOCUMENT_DEPTH: usize = 128;
+
+/// Ceiling on how deeply a key's saved previous value may nest while the
+/// resolver builds a chain of self-references (rs#220).
+///
+/// Each line that writes a key in terms of its own previous value folds that
+/// value into the new one. The common forms, `a += x` (which is
+/// `a = ${?a} [x]`) and `a = ${a} [x]`, start with the self-reference, and
+/// the fold splices the previous value's pieces in place of it, so those
+/// chains stay one level deep however long they are. Any other placement
+/// nests one level per line: later in the line (`a = [x] ${?a}`), or inside
+/// an object or list (`o = { prev = ${?o} }`, `a = [${?a}, x]`). The resolver
+/// walks the result recursively, so without a bound enough such lines
+/// exhaust the thread's stack, which in Rust aborts the whole process instead
+/// of returning an error. Each fold is checked first, and one that could go
+/// past this ceiling fails the resolve with a
+/// [`ResolveError`](crate::error::ResolveError) instead, whether the chain is
+/// written in one file or across includes.
+///
+/// # Why 1000
+///
+/// Theoretically: the stack a level costs, times the levels allowed, has to
+/// fit the 2 MiB that Rust gives a spawned thread, with a margin. A level is a
+/// handful of resolver frames (fold, resolve, clone, drop); in a release
+/// build that is about 0.5–1 KiB, which is what the numbers recorded in
+/// rs#220 imply (2,000 nested levels resolved on 2 MiB, 4,000 aborted). So
+/// 1,000 levels theoretically use at most about 1 MiB, half the stack,
+/// leaving the other half for the caller and for the document's own nesting
+/// ([`MAX_DOCUMENT_DEPTH`]). Frames are larger in a debug build, so there the
+/// same chain needs a larger stack.
+///
+/// A real config does not write one key on top of itself 1,000 times in a
+/// form that nests; appends with `+=` do not count towards the ceiling.
+pub(crate) const MAX_SELF_REF_CHAIN_DEPTH: usize = 1000;
