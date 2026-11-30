@@ -52,3 +52,36 @@ pub(crate) const MAX_PATH_SEGMENTS: usize = 64;
 /// Ceiling on object/array nesting in a document. See the module docs for why
 /// this crate caps what the siblings catch, and why the number is 128.
 pub(crate) const MAX_DOCUMENT_DEPTH: usize = 128;
+
+/// Ceiling on how deeply a key's saved previous value may nest while the
+/// resolver builds a chain of self-references (rs#220).
+///
+/// Each line that writes a key in terms of its own previous value folds that
+/// value into the new one. The common forms, `a += x` (which is
+/// `a = ${?a} [x]`) and `a = ${a} [x]`, start with the self-reference, and
+/// the fold splices the previous value's pieces in place of it, so those
+/// chains stay one level deep however long they are. A chain that puts the
+/// self-reference later in the line (`a = [x] ${?a}`) still nests one level
+/// per line, and the resolver walks the result
+/// recursively. Without a bound, enough such lines exhaust the thread's
+/// stack, which in Rust aborts the whole process instead of returning an
+/// error. Past this ceiling the resolve fails with a
+/// [`ResolveError`](crate::error::ResolveError) instead, whether the chain
+/// is written in one file or across includes.
+///
+/// # Why 1000
+///
+/// The number is set from the numbers already recorded in rs#220, not from
+/// new measurement. A release build on a 2 MiB stack (what Rust gives a
+/// spawned thread) resolved 2,000 nested appends and aborted by 4,000, so a
+/// level costs about 0.5–1 KiB of stack. At that cost, 1,000 levels
+/// theoretically use at most about half of a 2 MiB stack, which leaves the
+/// rest for the caller and for the document's own nesting
+/// ([`MAX_DOCUMENT_DEPTH`]). A debug build spends several times more stack
+/// per level, so there a chain near the ceiling needs a larger stack; the
+/// error itself comes back on 2 MiB either way.
+///
+/// A config that writes one key on top of itself this many times in a form
+/// that nests is not a realistic one; appends with `+=` do not count
+/// towards it.
+pub(crate) const MAX_SELF_REF_CHAIN_DEPTH: usize = 1000;

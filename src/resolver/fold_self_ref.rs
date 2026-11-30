@@ -28,6 +28,8 @@
 
 use super::types::{ConcatPlaceholder, ResObj, ResolverValue, SubstPlaceholder};
 use super::utils::segments_to_key;
+use crate::depth::MAX_SELF_REF_CHAIN_DEPTH;
+use crate::error::ResolveError;
 use crate::lexer::Segment;
 use crate::value::HoconValue;
 
@@ -171,16 +173,12 @@ fn fold_self_ref_inner(
                 .expect("guard checked prefix_self_ref_remainder is Some");
             fold_prefix_self_ref(sp, replacement, &remainder)
         }
-        ResolverValue::Concat(c) => ResolverValue::Concat(ConcatPlaceholder {
-            nodes: c
-                .nodes
-                .iter()
-                .map(|n| fold_self_ref_inner(n, full_key, replacement, allow_prefix))
-                .collect(),
-            separator_flags: c.separator_flags.clone(),
-            line: c.line,
-            col: c.col,
-        }),
+        ResolverValue::Concat(c) => fold_concat(
+            c,
+            |n| matches!(n, ResolverValue::Subst(sp) if subst_full_key(sp) == full_key),
+            replacement,
+            |n| fold_self_ref_inner(n, full_key, replacement, allow_prefix),
+        ),
         ResolverValue::UnresolvedArray(elems) => ResolverValue::UnresolvedArray(
             elems
                 .iter()
@@ -207,6 +205,60 @@ fn fold_self_ref_inner(
     }
 }
 
+/// Folds each piece of a concat with `fold_piece`, except in one case.
+///
+/// rs#220: when the first piece is the self-reference being replanted
+/// (`is_target`) and the replacement is itself a concat, the replacement's
+/// pieces take that piece's place instead of nesting under it. `a += x` is
+/// `a = ${?a} [x]`, so without this every append nests the key's previous
+/// value one level deeper, and N appends build a value N levels deep that the
+/// resolver then walks recursively. Spliced, the chain stays one level deep
+/// however long it is.
+///
+/// The result is the same value: `resolve_concat` drops undefined pieces and
+/// folds the rest pairwise from the left, so folding the replacement's pieces
+/// first and then the remaining ones is what resolving the nested concat and
+/// then folding it with the remaining pieces did. Only the first position
+/// splices; anywhere else the grouping would change, and the array/object
+/// numeric bridge (S10.4) can tell `(l ⊕ x) ⊕ y` from `l ⊕ (x ⊕ y)`. A
+/// type-mismatch error inside the spliced pieces now reports the outer
+/// concat's position.
+fn fold_concat(
+    c: &ConcatPlaceholder,
+    is_target: impl Fn(&ResolverValue) -> bool,
+    replacement: &ResolverValue,
+    fold_piece: impl Fn(&ResolverValue) -> ResolverValue,
+) -> ResolverValue {
+    let flag = |flags: &[bool], i: usize| flags.get(i).copied().unwrap_or(false);
+    if let (Some(first), ResolverValue::Concat(r)) = (c.nodes.first(), replacement) {
+        if is_target(first) {
+            let rest = 1..c.nodes.len();
+            let nodes = r
+                .nodes
+                .iter()
+                .cloned()
+                .chain(rest.clone().map(|i| fold_piece(&c.nodes[i])))
+                .collect();
+            let separator_flags = (0..r.nodes.len())
+                .map(|i| flag(&r.separator_flags, i))
+                .chain(rest.map(|i| flag(&c.separator_flags, i)))
+                .collect();
+            return ResolverValue::Concat(ConcatPlaceholder {
+                nodes,
+                separator_flags,
+                line: c.line,
+                col: c.col,
+            });
+        }
+    }
+    ResolverValue::Concat(ConcatPlaceholder {
+        nodes: c.nodes.iter().map(fold_piece).collect(),
+        separator_flags: c.separator_flags.clone(),
+        line: c.line,
+        col: c.col,
+    })
+}
+
 /// Replace every `known_absent` self-reference to `full_key` with `replacement`.
 ///
 /// Counterpart to [`fold_self_ref`], which targets the NON-absent self-refs. An
@@ -225,16 +277,15 @@ pub(crate) fn fold_known_absent_self_ref(
         ResolverValue::Subst(sp) if sp.known_absent && subst_full_key(sp) == full_key => {
             replacement.clone()
         }
-        ResolverValue::Concat(c) => ResolverValue::Concat(ConcatPlaceholder {
-            nodes: c
-                .nodes
-                .iter()
-                .map(|n| fold_known_absent_self_ref(n, full_key, replacement))
-                .collect(),
-            separator_flags: c.separator_flags.clone(),
-            line: c.line,
-            col: c.col,
-        }),
+        ResolverValue::Concat(c) => fold_concat(
+            c,
+            |n| {
+                matches!(n, ResolverValue::Subst(sp)
+                    if sp.known_absent && subst_full_key(sp) == full_key)
+            },
+            replacement,
+            |n| fold_known_absent_self_ref(n, full_key, replacement),
+        ),
         ResolverValue::UnresolvedArray(elems) => ResolverValue::UnresolvedArray(
             elems
                 .iter()
@@ -356,6 +407,76 @@ pub(crate) fn fold_or_skip_prior(
         return Some(fold_self_ref(prior, full_key, o));
     }
     fold_optional_self_ref_absent(prior, full_key)
+}
+
+/// rs#220: fails, before the fold, when folding `replacement` (the key's
+/// saved previous value) into `v` could nest the result deeper than
+/// [`MAX_SELF_REF_CHAIN_DEPTH`]. Every fold that plants a previous value goes
+/// through here first, so a chain stops one level past the ceiling, before
+/// the fold or any later recursive walk of the result can exhaust the stack.
+/// A fold with no previous value (`None`) only marks the self-reference
+/// absent and cannot deepen anything.
+///
+/// The bound counts every substitution of `full_key` or a path under it as
+/// replaced by the whole previous value, so it is never below the folded
+/// value's real depth. Both walks keep their own stack on the heap.
+pub(crate) fn check_fold_depth(
+    v: &ResolverValue,
+    full_key: &str,
+    replacement: Option<&ResolverValue>,
+    line: usize,
+    col: usize,
+) -> Result<(), ResolveError> {
+    let Some(replacement) = replacement else {
+        return Ok(());
+    };
+    let replacement_depth = value_depth(replacement, |_, _| None);
+    let prefix = format!("{full_key}.");
+    let bound = value_depth(v, |n, depth| match n {
+        ResolverValue::Subst(sp) => {
+            let key = subst_full_key(sp);
+            (key == full_key || key.starts_with(&prefix)).then(|| depth - 1 + replacement_depth)
+        }
+        _ => None,
+    });
+    if bound > MAX_SELF_REF_CHAIN_DEPTH {
+        return Err(ResolveError {
+            message: format!(
+                "self-referential value too deep to resolve: {full_key} builds on its previous value more than {MAX_SELF_REF_CHAIN_DEPTH} levels deep"
+            ),
+            path: full_key.to_string(),
+            line,
+            col,
+        });
+    }
+    Ok(())
+}
+
+/// The depth of `v`: 1 for a leaf, one more for each concat, unresolved
+/// array or object around it. `replaced` may give a node's depth in place of
+/// its own (it gets the node and the depth the node sits at). Iterative.
+fn value_depth(
+    v: &ResolverValue,
+    replaced: impl Fn(&ResolverValue, usize) -> Option<usize>,
+) -> usize {
+    let mut deepest = 0;
+    let mut pending: Vec<(&ResolverValue, usize)> = vec![(v, 1)];
+    while let Some((v, depth)) = pending.pop() {
+        if let Some(d) = replaced(v, depth) {
+            deepest = deepest.max(d);
+            continue;
+        }
+        deepest = deepest.max(depth);
+        match v {
+            ResolverValue::Concat(c) => pending.extend(c.nodes.iter().map(|n| (n, depth + 1))),
+            ResolverValue::UnresolvedArray(elems) => {
+                pending.extend(elems.iter().map(|e| (e, depth + 1)))
+            }
+            ResolverValue::Obj(o) => pending.extend(o.fields.values().map(|f| (f, depth + 1))),
+            ResolverValue::Resolved(_) | ResolverValue::Subst(_) => {}
+        }
+    }
+    deepest
 }
 
 /// Mixed-concat contract (review #124 item a):

@@ -63,7 +63,7 @@ pub(crate) fn load_include(
                 // are still file-local at this stage (relativization happens at
                 // the caller side after the file group merges complete). Pass
                 // empty prefix so fold uses bare-leaf keys.
-                deep_merge_res_obj_into(&mut merged, obj, &[]);
+                deep_merge_res_obj_into(&mut merged, obj, &[])?;
             }
             Err(e) => {
                 if candidate.exists() {
