@@ -46,11 +46,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     object literal and a substitution after it (`s = ${?s} ${x}`). Past 1,000
     levels it is now a `HoconError::Resolve` `self-referential value too deep
     to resolve` naming the key, at the line (or include) that passes the
-    limit, instead of an abort. Why 1,000: theoretically, the stack one level
-    costs times the levels allowed has to fit the 2 MiB that Rust gives a
-    spawned thread, with a margin. A level is a handful of resolver frames,
-    about 0.5–1 KiB in a release build, so 1,000 levels theoretically use at
-    most about 1 MiB, half of that stack.
+    limit, instead of an abort. The check is deliberately conservative: it
+    counts a level that the fold may later remove (a splice, or a
+    `${key.x}` that picks a shallow part), so once the key's previous value
+    is close to 1,000 levels deep it can reject a line that would not have
+    deepened it. It never lets a chain past 1,000. Why 1,000:
+    theoretically, the stack one level costs times the levels allowed has to
+    fit the 2 MiB that Rust gives a spawned thread, with a margin. A level is
+    a handful of resolver frames, about 0.5–1 KiB in a release build, so
+    1,000 levels theoretically use at most about 1 MiB, half of that stack.
 
   **Behaviour change.** Every config that loaded before reads the same,
   except a chain of the second kind more than 1,000 levels deep on one key,
