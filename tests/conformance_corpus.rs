@@ -23,11 +23,13 @@
 //! (`HERMETIC_NO_ENV_GROUPS` in xx.hocon), so each case resolves with an
 //! empty environment.
 //!
-//! A case whose name ends in `-pending-step-b` is skipped, per the xx.hocon
-//! runner contract (docs/fixture-conventions.md, "Resolution-model
-//! fixtures"): its expected file is the E23 final value, which needs window
-//! step (b).
+//! An `.error` case whose `<stem>.expectation.md` says `kind: o3co-limit`
+//! must also fail with a resolution-limit error (resolution-model §10.3), not
+//! with another one (docs/fixture-conventions.md, "Resolution-model
+//! fixtures", Runner contract).
 
+#[path = "common/category.rs"]
+mod category;
 #[path = "common/fixtures.rs"]
 mod fixtures;
 
@@ -98,6 +100,9 @@ enum Outcome {
     Rejected,
     /// Carries a `-expected.json` sidecar and resolves, to other JSON.
     Mismatch,
+    /// An `o3co-limit` case with an `.error` sidecar that fails with an error
+    /// other than a resolution limit.
+    NotLimit,
 }
 
 /// A known gap: (`group/id`, the one outcome it shows, reason). It holds only
@@ -126,7 +131,27 @@ const XX67: &str = "resolution-model (o3co/xx.hocon#67, #125–#128 window): mer
      look-back views, restricted lookup, memo and the interim cycle rule — pending rs window \
      port";
 
-use Outcome::{Accepted, Mismatch, Rejected};
+const XX134: &str = "o3co/xx.hocon#134: rs.hocon rejects a valid \\uXXXX surrogate-pair escape \
+     in a quoted string (ParseError \"invalid unicode escape\"), so the document fails to parse \
+     before it resolves";
+
+use Outcome::{Accepted, Mismatch, NotLimit, Rejected};
+
+/// Known gaps that hold only while the case fails with one particular error:
+/// (`group/id` of a [`KNOWN_GAPS`] entry, a substring its detail must
+/// contain). An outcome alone would accept any error: rv148 (`Rejected`)
+/// would take a resolution-limit error, and rv149 (`NotLimit`) any error
+/// that is not one, under a reason that names a parse error.
+const GAP_DETAILS: &[(&str, &str)] = &[
+    (
+        "resolution-model/rv148",
+        "ParseError at 4:6: invalid unicode escape",
+    ),
+    (
+        "resolution-model/rv149",
+        "ParseError at 4:6: invalid unicode escape",
+    ),
+];
 
 const KNOWN_GAPS: &[Gap] = &[
     // include-optional-prior (12)
@@ -142,7 +167,7 @@ const KNOWN_GAPS: &[Gap] = &[
     ("include-optional-prior/io18", Mismatch, XX115),
     ("include-optional-prior/io19", Accepted, XX115),
     ("include-optional-prior/io20", Mismatch, XX115),
-    // resolution-model (73)
+    // resolution-model (74)
     ("resolution-model/rv005", Mismatch, XX67),
     ("resolution-model/rv011", Accepted, XX67),
     ("resolution-model/rv012", Rejected, XX67),
@@ -206,7 +231,9 @@ const KNOWN_GAPS: &[Gap] = &[
     ("resolution-model/rv145", Mismatch, XX67),
     ("resolution-model/rv146", Mismatch, XX67),
     ("resolution-model/rv147", Accepted, XX67),
-    ("resolution-model/rv148", Rejected, XX67),
+    ("resolution-model/rv148", Rejected, XX134),
+    // An o3co-limit case: it must fail with a resolution-limit error.
+    ("resolution-model/rv149", NotLimit, XX134),
     ("resolution-model/rv150", Mismatch, XX67),
     ("resolution-model/rv154", Accepted, XX67),
     ("resolution-model/rv155", Mismatch, XX67),
@@ -298,14 +325,82 @@ fn is_include_target(group: &str, stem: &str) -> bool {
 
 // ── Runner ────────────────────────────────────────────────────────────────────
 
+/// The kinds an `.expectation.md` may name (docs/fixture-conventions.md,
+/// "Resolution-model fixtures").
+const EXPECTATION_KINDS: &[&str] = &[
+    "e23-order",
+    "e23-view-reentry",
+    "e23-memo",
+    "e23-cycle-break",
+    "o3co-J1",
+    "o3co-J2",
+    "o3co-J3",
+    "o3co-J4",
+    "o3co-J5",
+    "o3co-J7",
+    "o3co-J8",
+    "o3co-J10",
+    "o3co-limit",
+];
+
+/// The `Exception class:` line of an `.error` written by the reference
+/// model rather than by Lightbend.
+const MODEL_ERROR_CLASS: &str = "Exception class: o3co reference model";
+
+/// The `kind:` of a case's `<stem>.expectation.md` next to `conf` (a case
+/// the reference model gives), or `None` when it has none (a Lightbend case).
+/// A kind outside the contract's list is an error, and so is a missing
+/// sidecar when the case's `.error` (`error`, if it exists) says the
+/// reference model wrote it: either would silently make a case a Lightbend
+/// case, or a limit case not one.
+fn expectation_kind(conf: &Path, error: &Path) -> Result<Option<String>, String> {
+    let sidecar = conf.with_extension("expectation.md");
+    let text = match std::fs::read_to_string(&sidecar) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let by_model = std::fs::read_to_string(error)
+                .map(|t| t.starts_with(MODEL_ERROR_CLASS))
+                .unwrap_or(false);
+            if by_model {
+                return Err(format!(
+                    "{} says the reference model wrote it, but {} is missing",
+                    error.display(),
+                    sidecar.display()
+                ));
+            }
+            return Ok(None);
+        }
+        Err(e) => return Err(format!("read {}: {e}", sidecar.display())),
+    };
+    let kind = text
+        .lines()
+        .find_map(|l| l.strip_prefix("kind:"))
+        .map(|k| k.trim().to_owned())
+        .ok_or_else(|| format!("{} has no kind: line", sidecar.display()))?;
+    if !EXPECTATION_KINDS.contains(&kind.as_str()) {
+        return Err(format!(
+            "{}: kind {kind:?} is not one of {EXPECTATION_KINDS:?}",
+            sidecar.display()
+        ));
+    }
+    Ok(Some(kind))
+}
+
 /// The outcome of one case, or why it cannot be judged (no sidecar, or both).
 fn outcome(conf: &Path, error: &Path, json: &Path) -> Result<(Outcome, String), String> {
     let (must_error, must_match) = (error.exists(), json.exists());
     if must_error == must_match {
         return Err("expected exactly one sidecar (.error xor -expected.json)".into());
     }
+    let limit = expectation_kind(conf, error)?.as_deref() == Some("o3co-limit");
     let result = hocon::parse_file_with_env(conf, &HashMap::new());
     Ok(match (must_error, result) {
+        (true, Err(e))
+            if limit
+                && category::of_hocon_error(&e) != Some(category::Category::ResolutionLimit) =>
+        {
+            (NotLimit, e.to_string())
+        }
         (true, Err(_)) => (Outcome::Pass, String::new()),
         (true, Ok(cfg)) => (
             Accepted,
@@ -334,18 +429,40 @@ fn check_case(group: &str, stem: &str, gaps: &[Gap]) {
     )
     .unwrap_or_else(|why| panic!("{why}"));
     let key = format!("{group}/{}", fixtures::id(stem));
+    match verdict(&key, got, &detail, gaps, GAP_DETAILS) {
+        Ok(None) => {}
+        Ok(Some(reason)) => eprintln!("KNOWN GAP {group}/{stem} ({got:?}): {reason}\n  {detail}"),
+        Err(why) => panic!("{why}"),
+    }
+}
+
+/// A case's outcome against `gaps` and `details`: `Ok(None)` when it passes
+/// unlisted, `Ok(Some(reason))` when it is its listed gap, else why it fails
+/// the run (a listed gap that passes, another outcome, or the listed
+/// outcome without its pinned detail).
+fn verdict(
+    key: &str,
+    got: Outcome,
+    detail: &str,
+    gaps: &[Gap],
+    details: &[(&str, &str)],
+) -> Result<Option<&'static str>, String> {
+    let pin = details.iter().find(|(k, _)| *k == key).map(|(_, d)| *d);
     match (got, gaps.iter().find(|(k, _, _)| *k == key)) {
-        (Outcome::Pass, None) => {}
-        (got, Some((_, want, reason))) if got == *want => {
-            eprintln!("KNOWN GAP {group}/{stem} ({want:?}): {reason}");
-        }
-        (Outcome::Pass, Some((_, _, reason))) => {
-            panic!("listed as a known gap but passes — remove the entry ({reason})")
-        }
-        (got, listed) => panic!(
+        (Outcome::Pass, None) => Ok(None),
+        (Outcome::Pass, Some((_, _, reason))) => Err(format!(
+            "listed as a known gap but passes — remove the entry ({reason})"
+        )),
+        (got, Some((_, want, reason))) if got == *want => match pin {
+            Some(pin) if !detail.contains(pin) => Err(format!(
+                "{got:?} as listed, but not with the error the gap names ({pin:?}): {detail}"
+            )),
+            _ => Ok(Some(*reason)),
+        },
+        (got, listed) => Err(format!(
             "{got:?} (listed as {:?}): {detail}",
             listed.map(|(_, want, _)| want)
-        ),
+        )),
     }
 }
 
@@ -360,12 +477,6 @@ fn corpus_fixtures() {
     for group in &groups {
         for stem in fixtures::stems(group, "conf") {
             if is_include_target(group, &stem) {
-                continue;
-            }
-            if stem.ends_with("-pending-step-b") {
-                eprintln!(
-                    "PENDING STEP B {group}/{stem}: skipped per the xx.hocon runner contract"
-                );
                 continue;
             }
             cases.push(format!("{group}/{stem}"));
@@ -383,6 +494,15 @@ fn corpus_fixtures() {
         })
         .collect();
     fixtures::check_keys_on_disk("corpus", &on_disk, KNOWN_GAPS.iter().map(|(k, _, _)| *k));
+    let unlisted: Vec<&str> = GAP_DETAILS
+        .iter()
+        .map(|(k, _)| *k)
+        .filter(|k| !KNOWN_GAPS.iter().any(|(g, _, _)| g == k))
+        .collect();
+    assert!(
+        unlisted.is_empty(),
+        "GAP_DETAILS entries without a KNOWN_GAPS entry: {unlisted:?}"
+    );
     let unpublished: Vec<&str> = PUBLISHED_GAPS
         .iter()
         .copied()
@@ -430,4 +550,69 @@ fn listed_groups_are_on_disk() {
         missing.is_empty(),
         "listed groups not on disk (run `make testdata`, or drop the entry): {missing:?}"
     );
+}
+
+/// An `o3co-limit` `.error` case passes only on a resolution-limit error:
+/// another error is [`Outcome::NotLimit`]. Without the `.expectation.md` (a
+/// Lightbend case), or with another kind, any error passes.
+#[test]
+fn limit_case_needs_a_limit_error() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("corpus-limit-case");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let conf = dir.join("rv999-limit.conf");
+    let error = dir.join("rv999-limit.error");
+    let json = dir.join("rv999-limit-expected.json");
+    std::fs::write(&conf, "a = ${missing}\n").unwrap();
+    std::fs::write(
+        &error,
+        "Exception class: com.typesafe.config.ConfigException$UnresolvedSubstitution\n",
+    )
+    .unwrap();
+    let sidecar = dir.join("rv999-limit.expectation.md");
+    let run = || outcome(&conf, &error, &json).map(|(o, _)| o);
+
+    assert_eq!(run(), Ok(Outcome::Pass));
+    std::fs::write(&sidecar, "# rv999\n\nkind: o3co-J7\n").unwrap();
+    assert_eq!(run(), Ok(Outcome::Pass));
+    std::fs::write(&sidecar, "# rv999\n\nkind: o3co-limit\n").unwrap();
+    assert_eq!(run(), Ok(NotLimit));
+    std::fs::write(&sidecar, "# rv999\n\nno kind line\n").unwrap();
+    assert!(run().is_err());
+    // A kind outside the contract's list is an error, not "not a limit".
+    std::fs::write(&sidecar, "# rv999\n\nkind: o3co-limt\n").unwrap();
+    assert!(run().is_err());
+    // An .error the reference model wrote needs its sidecar.
+    std::fs::remove_file(&sidecar).unwrap();
+    assert_eq!(run(), Ok(Outcome::Pass));
+    std::fs::write(
+        &error,
+        "Exception class: o3co reference model (generate/reference-model, not Lightbend)\n",
+    )
+    .unwrap();
+    assert!(run().is_err());
+}
+
+/// A gap with a pinned detail holds only with that error: the listed
+/// outcome with another error fails the run, as does another outcome or a
+/// pass. A gap without a pin holds on its outcome alone.
+#[test]
+fn pinned_gap_needs_its_error() {
+    const GAPS: &[Gap] = &[("g/rv1", Rejected, "r1"), ("g/rv2", NotLimit, "r2")];
+    const PINS: &[(&str, &str)] = &[("g/rv1", "invalid unicode escape")];
+    let parse = "ParseError at 4:6: invalid unicode escape";
+    let limit = "ResolveError at 1:1: resolved value too large: 9";
+    assert_eq!(
+        verdict("g/rv1", Rejected, parse, GAPS, PINS),
+        Ok(Some("r1"))
+    );
+    assert!(verdict("g/rv1", Rejected, limit, GAPS, PINS).is_err());
+    assert!(verdict("g/rv1", Mismatch, parse, GAPS, PINS).is_err());
+    assert!(verdict("g/rv1", Outcome::Pass, "", GAPS, PINS).is_err());
+    assert_eq!(
+        verdict("g/rv2", NotLimit, limit, GAPS, PINS),
+        Ok(Some("r2"))
+    );
+    assert_eq!(verdict("g/rv3", Outcome::Pass, "", GAPS, PINS), Ok(None));
+    assert!(verdict("g/rv3", Rejected, parse, GAPS, PINS).is_err());
 }

@@ -422,10 +422,10 @@ fn lightbend_suite_expected_json() {
     // Fails when the directory is missing or empty: a broken fetch.
     fixtures::stems_in(&expected_dir, "json");
 
-    // Known failures — skip these (linked to open issues)
+    // Held out, not compared, as by every non-JVM runner: their expected
+    // JSON depends on the machine. Every other case is compared.
     let skip: std::collections::HashSet<&str> = [
         "test01-expected.json", // system.* contains env-specific values (HOME, PATH, etc.)
-        "test10-expected.json", // ConfigDelayedMerge: c.e missing q field from ${a} merge
         // test03 includes test01 which transitively pulls in machine-dependent
         // system.* fields AND null-valued keys. The xx.hocon Lightbend 1.4.6
         // generator strips both (path-filter + JSON null-elision); rs.hocon

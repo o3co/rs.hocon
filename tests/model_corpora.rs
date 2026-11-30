@@ -23,6 +23,9 @@
 //! ([`RECORD_GAPS`]); the family table is the port checklist of
 //! o3co/xx.hocon#67 for rs.hocon.
 
+#[path = "common/category.rs"]
+mod category;
+
 use hocon::{Config, HoconError, HoconValue, ParseOptions, ResolveOptions, ScalarType};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -510,34 +513,9 @@ fn shard_records(set: &str, dir: &Path, shard: &str) -> Result<Vec<Record>, Stri
 // ── rs.hocon at the boundary ─────────────────────────────────────────────
 
 /// An rs.hocon error as a corpora category, or `None` when it is none of
-/// them. rs.hocon raises an undefined substitution, a cycle, a concatenation
-/// of mismatched kinds (Lightbend's WrongType) and its own resolution bounds
-/// all as a `ResolveError`, told apart by the start of the message.
+/// them (the mapping shared with the scenario runner, `common/category.rs`).
 fn category(e: &HoconError) -> Option<&'static str> {
-    match e {
-        HoconError::Parse(_) => Some("parse"),
-        HoconError::NotResolved(_) => Some("NotResolved"),
-        HoconError::Resolve(r) => {
-            let m = r.message.as_str();
-            if m.starts_with("could not resolve substitution: ${") {
-                Some("ResolveError")
-            } else if m.starts_with("circular substitution: ") {
-                Some("CycleError")
-            } else if m.starts_with("value concatenation requires same-kind operands") {
-                Some("TypeError")
-            } else if m.starts_with("substitution cycle too complex to resolve: ")
-                || m.starts_with("resolved value too large: ")
-            {
-                // rs.hocon's own bounds on a resolve: its resolution-limit
-                // class, though they do not fire where the model's §10.3
-                // limits do.
-                Some("ResolutionLimit")
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
+    category::of_hocon_error(e).map(category::Category::corpora_name)
 }
 
 /// A scalar as JSON writes it.

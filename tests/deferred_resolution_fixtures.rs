@@ -14,16 +14,30 @@
 //! A success scenario's tree is compared with its Lightbend
 //! `<stem>-expected.json` (the whole scenario file stem) when xx.hocon
 //! generated one, else with its YAML `json` (xx.hocon
-//! docs/fixture-conventions.md, "Per-impl test runner contract"). A resolved
-//! success scenario with neither, or with both and they differ, is a fault of
-//! the fixture ([`Failure::Other`], which no known gap matches); an expected
+//! docs/fixture-conventions.md, "Per-impl test runner contract"). An expected
 //! tree on an unresolved result is a [`Failure::JsonMismatch`] unless the
 //! scenario states `isResolved: false`.
+//!
+//! The faults of a fixture are checked before any step runs, so that no known
+//! gap, of a step error or any other kind, can accept one ("Order: checks no
+//! known gap may accept, before step errors"): an unknown getter or `expect:`
+//! key, a Lightbend `-expected.json` that differs from the YAML `json`, a YAML
+//! `json` with `isResolved: false`, a success scenario Lightbend runs with no
+//! tree that its `-expected.txt` says is resolved, and an error scenario
+//! without a known `errorCategory`. Each is a [`Failure::Other`], which no
+//! known gap matches. A `lightbendSkip` scenario with no tree is checked once
+//! there is a result: a resolved one fails the same way.
+//!
+//! An error is compared by its category, exactly: rs.hocon's error is mapped
+//! onto the fixtures' categories in one place (`common/category.rs`).
 
+#[path = "common/category.rs"]
+mod category;
 mod common;
 #[path = "common/fixtures.rs"]
 mod fixtures;
 
+use category::Category;
 use common::yaml_scenario::{Expect, GetterAssert, Scenario, Step};
 
 use hocon::{Config, HoconValue, ParseOptions, ResolveOptions, ScalarType};
@@ -35,16 +49,9 @@ const DR_EXPECTED_DIR: &str = "tests/testdata/expected/deferred-resolution";
 
 /// Scenarios skipped in the YAML runner with reasons.
 /// Each entry: (scenario id prefix, reason).
+/// Only the `fromMap` scenarios are skipped, and only without `serde`; a
+/// skipped scenario is still read and checked for fixture faults.
 const SCENARIO_SKIP: &[(&str, &str)] = &[
-    (
-        "dr17",
-        "E11 package-include — covered by programmatic tests; YAML runner cannot register packages",
-    ),
-    (
-        "dr12",
-        "origin format differs from Lightbend — rs.hocon position info diverges; \
-         resolution semantics covered by other error scenarios",
-    ),
     // Scenarios that use fromMap as a source — gated on the `serde` feature.
     // Without `serde`, the runner emits a skip rather than a hard failure.
     // CI runs them under `cargo test --features serde`.
@@ -71,6 +78,11 @@ const SCENARIO_SKIP: &[(&str, &str)] = &[
     #[cfg(not(feature = "serde"))]
     (
         "dr16",
+        "fromMap source — requires the 'serde' feature (run `cargo test --features serde`)",
+    ),
+    #[cfg(not(feature = "serde"))]
+    (
+        "dr17",
         "fromMap source — requires the 'serde' feature (run `cargo test --features serde`)",
     ),
     #[cfg(not(feature = "serde"))]
@@ -244,6 +256,17 @@ const fn concat_not_kept(id: &'static str) -> (&'static str, &'static [GapKind],
 const SCENARIO_KNOWN_GAPS: &[GapEntry] = &[
     ("dr31", &[GapKind::JsonMismatch], XX139_KNOWN_GAP),
     ("dr32", &[GapKind::JsonMismatch], XX139_KNOWN_GAP),
+    // A required self-reference with no prior value is a cycle error
+    // (resolution-model §6.2, E23-am3; Lightbend agrees); rs.hocon reports
+    // an undefined substitution.
+    (
+        "dr06",
+        &[GapKind::WrongCategory {
+            want: "CycleError",
+            got: "self-referential with no prior value",
+        }],
+        XX_WINDOW_KNOWN_GAP,
+    ),
     no_error("dr36"),
     no_error("dr37"),
     no_error("dr38"),
@@ -395,7 +418,7 @@ impl std::fmt::Display for Failure {
             Failure::IsResolved { got, want } => write!(f, "isResolved = {}, want {}", got, want),
             Failure::WrongCategory { category, msg } => write!(
                 f,
-                "error category mismatch: want {:?}, got msg={:?}",
+                "error category mismatch: want {:?}, got {}",
                 category, msg
             ),
             Failure::StepError { step, msg } => {
@@ -484,9 +507,10 @@ fn run_corpus(yaml_dir: &Path, expected_dir: &Path, gaps: &[GapEntry]) -> Tally 
         on_disk.push(id.clone());
 
         if let Some(reason) = skip_reason(&id) {
-            // A skipped scenario is still read: an unknown or malformed key
-            // fails it, as on a scenario that runs.
-            if let Err(failure) = load_scenario(&id, &path) {
+            // A skipped scenario is still read: an unknown or malformed key,
+            // or another fault of the fixture, fails it, as on a scenario
+            // that runs.
+            if let Err(failure) = read_scenario(&id, &path, expected_dir) {
                 eprintln!("FAIL {} (skipped): {}", id, failure);
                 tally.failed.push(id);
                 continue;
@@ -576,12 +600,144 @@ fn load_scenario(id: &str, yaml_path: &Path) -> Result<Scenario, Failure> {
     Ok(sc)
 }
 
-fn run_scenario(id: &str, yaml_path: &Path, expected_dir: &Path) -> Result<(), Failure> {
+/// The scenario categories an `errorCategory` may name (the fixture README,
+/// "Error category mapping").
+const SCENARIO_CATEGORIES: &[Category] = &[
+    Category::Parse,
+    Category::Resolve,
+    Category::NotResolved,
+    Category::Type,
+    Category::Cycle,
+];
+
+/// The `isResolved` line of the scenario's Lightbend `<stem>-expected.txt`
+/// in `dir`, or `None` when the file or the line is missing.
+fn lightbend_is_resolved(dir: &Path, yaml_path: &Path) -> Result<Option<bool>, String> {
+    let stem = yaml_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| format!("no file stem: {}", yaml_path.display()))?;
+    let path = dir.join(format!("{}-expected.txt", stem));
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("read {}: {}", path.display(), e)),
+    };
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("isResolved:") {
+            return match v.trim() {
+                "true" => Ok(Some(true)),
+                "false" => Ok(Some(false)),
+                other => Err(format!("{}: isResolved {:?}", path.display(), other)),
+            };
+        }
+    }
+    Ok(None)
+}
+
+/// The faults of a fixture that the fixture alone decides (xx.hocon
+/// docs/fixture-conventions.md, "Order: checks no known gap may accept,
+/// before step errors"), checked before any step runs. Each is a
+/// [`Failure::Other`], which no known gap matches. (Unknown and malformed
+/// keys are refused by [`load_scenario`].)
+fn fixture_faults(sc: &Scenario, yaml_path: &Path, expected_dir: &Path) -> Result<(), Failure> {
+    let expect = &sc.expect;
+    match expect.outcome.as_str() {
+        "error" => {
+            let known = |c: &str| SCENARIO_CATEGORIES.iter().any(|k| k.scenario_name() == c);
+            match expect.error_category.as_deref() {
+                Some(c) if known(c) => Ok(()),
+                Some(c) => Err(format!("unknown errorCategory {:?}", c).into()),
+                None => Err("an error scenario without errorCategory".to_owned().into()),
+            }
+        }
+        "success" => {
+            if expect.json.is_some() && expect.is_resolved == Some(false) {
+                return Err(
+                    "a YAML json with isResolved: false (an unresolved result has no \
+                     tree to compare; fix it in xx.hocon)"
+                        .to_owned()
+                        .into(),
+                );
+            }
+            // The Lightbend -expected.json against the YAML json.
+            let lightbend = read_lightbend_json(expected_dir, yaml_path)?;
+            let tree = expected_tree(expect, lightbend.as_deref())?;
+            if tree.is_none() && !sc.lightbend_skip && expect.is_resolved != Some(false) {
+                let lb = lightbend_is_resolved(expected_dir, yaml_path)?;
+                if lb != Some(false) {
+                    return Err(format!(
+                        "a success scenario Lightbend runs with no Lightbend -expected.json \
+                         and no YAML json, and its -expected.txt says isResolved: {} \
+                         (fix it in xx.hocon): nothing checks its tree",
+                        lb.map_or("(missing)".to_owned(), |b| b.to_string())
+                    )
+                    .into());
+                }
+            }
+            Ok(())
+        }
+        other => Err(format!("unknown expect.outcome {:?}", other).into()),
+    }
+}
+
+/// Reads a scenario and checks the faults of the fixture: the checks no
+/// known gap may accept, made before any step runs.
+fn read_scenario(id: &str, yaml_path: &Path, expected_dir: &Path) -> Result<Scenario, Failure> {
     let sc = load_scenario(id, yaml_path)?;
+    fixture_faults(&sc, yaml_path, expected_dir)
+        .map_err(|f| Failure::Other(format!("[{}] the fixture is faulty: {}", id, f)))?;
+    Ok(sc)
+}
+
+/// An error a source or a build step raised, as its category and its
+/// message. `None` is an error in no category: a missing key, a `fromMap`
+/// that rs.hocon refuses, or the runner's own (an unknown op, a name not
+/// built). It equals no `errorCategory`.
+#[derive(Clone, Debug)]
+struct StepError {
+    category: Option<Category>,
+    msg: String,
+}
+
+impl StepError {
+    fn hocon(e: &hocon::HoconError) -> Self {
+        StepError {
+            category: category::of_hocon_error(e),
+            msg: e.to_string(),
+        }
+    }
+
+    fn getter(e: &hocon::ConfigError) -> Self {
+        StepError {
+            category: category::of_config_error(e),
+            msg: e.to_string(),
+        }
+    }
+
+    fn uncategorized(msg: String) -> Self {
+        StepError {
+            category: None,
+            msg,
+        }
+    }
+
+    /// The message, with the category it maps to.
+    fn shown(&self) -> String {
+        format!(
+            "{:?} ({})",
+            self.msg,
+            self.category.map_or("no category", Category::scenario_name)
+        )
+    }
+}
+
+fn run_scenario(id: &str, yaml_path: &Path, expected_dir: &Path) -> Result<(), Failure> {
+    let sc = read_scenario(id, yaml_path, expected_dir)?;
 
     // Build sources -> Config artefacts.
     let mut artefacts: HashMap<String, Config> = HashMap::new();
-    let mut source_errors: HashMap<String, String> = HashMap::new();
+    let mut source_errors: HashMap<String, StepError> = HashMap::new();
 
     for (name, src) in &sc.sources {
         match build_source(src) {
@@ -595,7 +751,7 @@ fn run_scenario(id: &str, yaml_path: &Path, expected_dir: &Path) -> Result<(), F
     }
 
     // Walk build steps; record per-step errors for errorAt assertions.
-    let mut step_errors: Vec<Option<String>> = Vec::new();
+    let mut step_errors: Vec<Option<StepError>> = Vec::new();
     let mut final_name = "result".to_owned();
 
     for (i, step) in sc.build.iter().enumerate() {
@@ -620,7 +776,7 @@ fn run_scenario(id: &str, yaml_path: &Path, expected_dir: &Path) -> Result<(), F
     }
 }
 
-fn build_source(src: &common::yaml_scenario::Source) -> Result<Config, String> {
+fn build_source(src: &common::yaml_scenario::Source) -> Result<Config, StepError> {
     if let Some(ref text) = src.parse_string {
         let mut opts = ParseOptions::defaults();
         if let Some(ref po) = src.parse_options {
@@ -637,7 +793,7 @@ fn build_source(src: &common::yaml_scenario::Source) -> Result<Config, String> {
         if let Some(ref od) = src.origin_description {
             opts = opts.with_origin_description(od.clone());
         }
-        hocon::parse_string_with_options(text, opts).map_err(|e| format!("{}", e))
+        hocon::parse_string_with_options(text, opts).map_err(|e| StepError::hocon(&e))
     } else if src.from_map.is_some() {
         // fromMap: requires serde feature. Build via yaml_to_json + from_map_serde.
         build_from_map_source(src)
@@ -648,20 +804,28 @@ fn build_source(src: &common::yaml_scenario::Source) -> Result<Config, String> {
 }
 
 #[cfg(feature = "serde")]
-fn build_from_map_source(src: &common::yaml_scenario::Source) -> Result<Config, String> {
+fn build_from_map_source(src: &common::yaml_scenario::Source) -> Result<Config, StepError> {
     let yaml_val = src.from_map.as_ref().unwrap();
     let json_val = yaml_to_json(yaml_val);
     let map = match json_val {
         serde_json::Value::Object(m) => m,
-        other => return Err(format!("fromMap must be a mapping, got {:?}", other)),
+        other => {
+            return Err(StepError::uncategorized(format!(
+                "fromMap must be a mapping, got {:?}",
+                other
+            )))
+        }
     };
-    hocon::from_map(map, src.origin_description.as_deref()).map_err(|e| format!("{}", e))
+    hocon::from_map(map, src.origin_description.as_deref())
+        .map_err(|e| StepError::uncategorized(e.to_string()))
 }
 
 #[cfg(not(feature = "serde"))]
-fn build_from_map_source(src: &common::yaml_scenario::Source) -> Result<Config, String> {
+fn build_from_map_source(src: &common::yaml_scenario::Source) -> Result<Config, StepError> {
     let _ = src;
-    Err("fromMap requires the 'serde' feature; rerun with --features serde".to_owned())
+    Err(StepError::uncategorized(
+        "fromMap requires the 'serde' feature; rerun with --features serde".to_owned(),
+    ))
 }
 
 fn yaml_to_json(val: &serde_yaml::Value) -> serde_json::Value {
@@ -703,8 +867,8 @@ fn execute_step(
     _i: usize,
     step: &Step,
     artefacts: &mut HashMap<String, Config>,
-    source_errors: &HashMap<String, String>,
-) -> Option<String> {
+    source_errors: &HashMap<String, StepError>,
+) -> Option<StepError> {
     match step.op.as_str() {
         "take" => {
             let src_name = step.source.as_deref().unwrap_or("");
@@ -715,7 +879,10 @@ fn execute_step(
                 artefacts.insert(step.r#as.clone(), cfg);
                 None
             } else {
-                Some(format!("take: source {:?} not found", src_name))
+                Some(StepError::uncategorized(format!(
+                    "take: source {:?} not found",
+                    src_name
+                )))
             }
         }
         "withFallback" => {
@@ -723,7 +890,12 @@ fn execute_step(
             let other_name = step.other.as_deref().unwrap_or("");
             let base = match artefacts.get(this_name).cloned() {
                 Some(c) => c,
-                None => return Some(format!("withFallback: this={:?} not found", this_name)),
+                None => {
+                    return Some(StepError::uncategorized(format!(
+                        "withFallback: this={:?} not found",
+                        this_name
+                    )))
+                }
             };
             let fb = match artefacts.get(other_name).cloned() {
                 Some(c) => c,
@@ -731,7 +903,10 @@ fn execute_step(
                     if let Some(e) = source_errors.get(other_name) {
                         return Some(e.clone());
                     }
-                    return Some(format!("withFallback: other={:?} not found", other_name));
+                    return Some(StepError::uncategorized(format!(
+                        "withFallback: other={:?} not found",
+                        other_name
+                    )));
                 }
             };
             artefacts.insert(step.r#as.clone(), base.with_fallback(&fb));
@@ -741,7 +916,12 @@ fn execute_step(
             let this_name = step.this.as_deref().unwrap_or("");
             let base = match artefacts.get(this_name).cloned() {
                 Some(c) => c,
-                None => return Some(format!("resolve: this={:?} not found", this_name)),
+                None => {
+                    return Some(StepError::uncategorized(format!(
+                        "resolve: this={:?} not found",
+                        this_name
+                    )))
+                }
             };
             let mut opts = ResolveOptions::defaults().with_use_system_environment(false);
             if let Some(b) = step.allow_unresolved {
@@ -755,7 +935,7 @@ fn execute_step(
                     artefacts.insert(step.r#as.clone(), resolved);
                     None
                 }
-                Err(e) => Some(format!("{}", e)),
+                Err(e) => Some(StepError::hocon(&e)),
             }
         }
         "resolveWith" => {
@@ -763,7 +943,12 @@ fn execute_step(
             let src_name = step.source.as_deref().unwrap_or("");
             let base = match artefacts.get(this_name).cloned() {
                 Some(c) => c,
-                None => return Some(format!("resolveWith: this={:?} not found", this_name)),
+                None => {
+                    return Some(StepError::uncategorized(format!(
+                        "resolveWith: this={:?} not found",
+                        this_name
+                    )))
+                }
             };
             let src_cfg = match artefacts.get(src_name).cloned() {
                 Some(c) => c,
@@ -771,7 +956,10 @@ fn execute_step(
                     if let Some(e) = source_errors.get(src_name) {
                         return Some(e.clone());
                     }
-                    return Some(format!("resolveWith: source={:?} not found", src_name));
+                    return Some(StepError::uncategorized(format!(
+                        "resolveWith: source={:?} not found",
+                        src_name
+                    )));
                 }
             };
             let mut opts = ResolveOptions::defaults().with_use_system_environment(false);
@@ -786,7 +974,7 @@ fn execute_step(
                     artefacts.insert(step.r#as.clone(), resolved);
                     None
                 }
-                Err(e) => Some(format!("{}", e)),
+                Err(e) => Some(StepError::hocon(&e)),
             }
         }
         "extract" => {
@@ -794,17 +982,25 @@ fn execute_step(
             let path = step.path.as_deref().unwrap_or("");
             let base = match artefacts.get(this_name).cloned() {
                 Some(c) => c,
-                None => return Some(format!("extract: this={:?} not found", this_name)),
+                None => {
+                    return Some(StepError::uncategorized(format!(
+                        "extract: this={:?} not found",
+                        this_name
+                    )))
+                }
             };
             match base.get_config(path) {
                 Ok(sub) => {
                     artefacts.insert(step.r#as.clone(), sub);
                     None
                 }
-                Err(e) => Some(format!("extract: get_config({:?}): {}", path, e)),
+                // A null there is Lightbend's ConfigException.Null, not
+                // WrongType: in no category, as in `is_type_error`.
+                Err(e) if is_null(&base, path) => Some(StepError::uncategorized(e.to_string())),
+                Err(e) => Some(StepError::getter(&e)),
             }
         }
-        other => Some(format!("unknown op {:?}", other)),
+        other => Some(StepError::uncategorized(format!("unknown op {:?}", other))),
     }
 }
 
@@ -813,14 +1009,14 @@ fn validate_success(
     expect: &Expect,
     artefacts: &HashMap<String, Config>,
     final_name: &str,
-    step_errors: &[Option<String>],
+    step_errors: &[Option<StepError>],
     lightbend: Option<&str>,
 ) -> Result<(), Failure> {
     for (i, e) in step_errors.iter().enumerate() {
-        if let Some(msg) = e {
+        if let Some(e) = e {
             return Err(Failure::StepError {
                 step: i,
-                msg: msg.clone(),
+                msg: e.msg.clone(),
             });
         }
     }
@@ -857,17 +1053,19 @@ fn validate_success(
     }
 }
 
+/// An error scenario's first step error against `errorAt` and, exactly,
+/// `errorCategory` (which [`fixture_faults`] made sure is set and known).
 fn validate_error(
     _id: &str,
     expect: &Expect,
-    step_errors: &[Option<String>],
+    step_errors: &[Option<StepError>],
 ) -> Result<(), Failure> {
     let first_err = step_errors
         .iter()
         .enumerate()
-        .find_map(|(i, e)| e.as_ref().map(|msg| (i, msg.as_str())));
+        .find_map(|(i, e)| e.as_ref().map(|e| (i, e)));
 
-    let (err_idx, err_msg) = first_err.ok_or_else(|| Failure::NoError {
+    let (err_idx, err) = first_err.ok_or_else(|| Failure::NoError {
         category: expect.error_category.clone(),
     })?;
 
@@ -875,65 +1073,35 @@ fn validate_error(
         if err_idx != expected_at {
             return Err(format!(
                 "errorAt = {}, want {} (err={})",
-                err_idx, expected_at, err_msg
+                err_idx,
+                expected_at,
+                err.shown()
             )
             .into());
         }
     }
 
-    if let Some(ref category) = expect.error_category {
-        if !category_matches_msg(category, err_msg) {
-            return Err(Failure::WrongCategory {
-                category: category.clone(),
-                msg: err_msg.to_owned(),
-            });
-        }
+    let want = expect.error_category.as_deref().unwrap_or_default();
+    if err.category.map(Category::scenario_name) != Some(want) {
+        return Err(Failure::WrongCategory {
+            category: want.to_owned(),
+            msg: err.shown(),
+        });
     }
 
-    // errorContains: soft check (impl message text differs); log but do not fail.
+    // errorContains: soft check (impl message text differs); log but do not
+    // fail. Asserting it is o3co/rs.hocon#217 (post-window).
     if let Some(ref contains) = expect.error_contains {
-        if !err_msg.contains(contains.as_str()) {
+        if !err.msg.contains(contains.as_str()) {
             eprintln!(
-                "note: errorContains hint {:?} not in {:?} (impl-specific; not failing)",
-                contains, err_msg
+                "note: errorContains hint {:?} not in {:?} (impl-specific; not failing, \
+                 o3co/rs.hocon#217)",
+                contains, err.msg
             );
         }
     }
 
     Ok(())
-}
-
-fn category_matches_msg(category: &str, err_msg: &str) -> bool {
-    let lower = err_msg.to_lowercase();
-    match category {
-        "ParseError" => {
-            lower.contains("parse") || lower.contains("lex") || lower.contains("syntax")
-        }
-        "ResolveError" => {
-            lower.contains("resolve")
-                || lower.contains("substitut")
-                || lower.contains("circular")
-                || lower.contains("cycle")
-                || lower.contains("self-referential")
-                || lower.contains("could not resolve")
-        }
-        "NotResolved" => lower.contains("not resolved") || lower.contains("unresolved"),
-        "TypeError" => {
-            lower.contains("type")
-                || lower.contains("concat")
-                || lower.contains("cannot concat")
-                || lower.contains("parse")
-                || lower.contains("resolve")
-        }
-        "CycleError" => {
-            lower.contains("circular")
-                || lower.contains("cycle")
-                || lower.contains("self-referential")
-                || lower.contains("resolve")
-                || lower.contains("could not resolve")
-        }
-        _ => false,
-    }
 }
 
 /// The getter a getter assertion reads with.
@@ -1216,20 +1384,32 @@ fn check_reader(id: &str, cfg: &Config, path: &str, via: Via, want: &Want) -> Re
     })
 }
 
-/// Whether a getter error at `path` is Lightbend's WrongType: the value is
-/// there but the getter rejects its type. Not a missing key, not NotResolved,
+/// Whether a getter error at `path` is Lightbend's WrongType: the getter
+/// rejects the type of what is there. Not a missing key, not NotResolved,
 /// and not a null — rs.hocon rejects a null as a type mismatch too, where
-/// Lightbend raises ConfigException.Null. Decided on the value, not on the
-/// message: the getters say `expected <type>`, serde `cannot parse … as
-/// <type>`, and on a value that is there and resolved neither has another
-/// error to give.
+/// Lightbend raises ConfigException.Null. Where there is a value, decided on
+/// the value, not on the message: the getters say `expected <type>`, serde
+/// `cannot parse … as <type>`, and on a value that is there and resolved
+/// neither has another error to give. Where there is none, the path
+/// continues below a scalar or a list, which is WrongType too (xx
+/// fixture-conventions, "Getter assertions") when the getter says so
+/// (`expected <type>`; today rs.hocon says "key not found", rs#218).
 fn is_type_error(cfg: &Config, path: &str, e: &hocon::ConfigError) -> bool {
-    let value = cfg.get(path);
-    let is_null = matches!(
-        value,
+    if e.is_not_resolved() || is_null(cfg, path) {
+        return false;
+    }
+    match cfg.get(path) {
+        Some(_) => true,
+        None => e.message.starts_with("expected "),
+    }
+}
+
+/// Whether the value at `path` is a null.
+fn is_null(cfg: &Config, path: &str) -> bool {
+    matches!(
+        cfg.get(path),
         Some(HoconValue::Scalar(sv)) if sv.value_type == ScalarType::Null
-    );
-    value.is_some() && !is_null && !e.is_not_resolved()
+    )
 }
 
 /// The text of the scenario's Lightbend `<stem>-expected.json` in `dir`
@@ -1798,18 +1978,21 @@ fn unknown_keys_fail_the_run() {
         assert!(tally.known_gaps.is_empty(), "mutation {}", name);
     }
 
-    // A scenario the runner skips (dr17) is read all the same: unmutated it
-    // is skipped, mutated it fails.
-    let (yaml, expected) = corpus_dir("skipped");
-    std::fs::write(yaml.join("dr17-skipped.yaml"), DR63).unwrap();
-    assert_eq!(
-        run_corpus(&yaml, &expected, SCENARIO_KNOWN_GAPS).skipped,
-        ["dr17"]
-    );
-    std::fs::write(yaml.join("dr17-skipped.yaml"), &mutations[0].1).unwrap();
-    let skipped = run_corpus(&yaml, &expected, SCENARIO_KNOWN_GAPS);
-    assert_eq!(skipped.failed, ["dr17"]);
-    assert!(skipped.skipped.is_empty());
+    // A scenario the runner skips (a fromMap scenario, without serde) is
+    // read all the same: unmutated it is skipped, mutated it fails.
+    if let Some((skipped_id, _)) = SCENARIO_SKIP.first() {
+        let (yaml, expected) = corpus_dir("skipped");
+        let file = yaml.join(format!("{}-skipped.yaml", skipped_id));
+        std::fs::write(&file, DR63).unwrap();
+        assert_eq!(
+            run_corpus(&yaml, &expected, SCENARIO_KNOWN_GAPS).skipped,
+            [*skipped_id]
+        );
+        std::fs::write(&file, &mutations[0].1).unwrap();
+        let skipped = run_corpus(&yaml, &expected, SCENARIO_KNOWN_GAPS);
+        assert_eq!(skipped.failed, [*skipped_id]);
+        assert!(skipped.skipped.is_empty());
+    }
 }
 
 /// A known gap whose scenario is not on disk yet (the xx.hocon PR is not
@@ -1852,13 +2035,37 @@ fn absent_known_gap_is_unpublished_until_on_disk() {
 /// A synthetic success scenario `dr99-tree` resolving `hocon` with
 /// allowUnresolved, with this YAML `json` and `isResolved` (each if given),
 /// and with this Lightbend -expected.json (if given), run alone and under a
-/// known gap of `JsonMismatch`, and its own result.
+/// known gap of `JsonMismatch`, and its own result. Lightbend runs it, and
+/// its -expected.txt says `isResolved: <is_resolved>` (when given).
 fn tree_case(
     name: &str,
     hocon: &str,
     json: Option<&str>,
     is_resolved: Option<bool>,
     lightbend: Option<&str>,
+) -> (Tally, Tally, Result<(), Failure>) {
+    let txt = is_resolved.map(|r| format!("isResolved: {}\n", r));
+    tree_case_with(
+        name,
+        hocon,
+        json,
+        is_resolved,
+        lightbend,
+        false,
+        txt.as_deref(),
+    )
+}
+
+/// [`tree_case`] with `lightbendSkip: <skip>` and this Lightbend
+/// -expected.txt (if given).
+fn tree_case_with(
+    name: &str,
+    hocon: &str,
+    json: Option<&str>,
+    is_resolved: Option<bool>,
+    lightbend: Option<&str>,
+    skip: bool,
+    txt: Option<&str>,
 ) -> (Tally, Tally, Result<(), Failure>) {
     let mut extra = String::new();
     if let Some(r) = is_resolved {
@@ -1868,17 +2075,22 @@ fn tree_case(
         extra += &format!("  json: '{}'\n", j);
     }
     let scenario = format!(
-        "description: a tree-comparison self-check\n\
+        "description: a tree-comparison self-check\n{}\
          sources:\n  receiver:\n    parseString: |\n      {}\n\
          build:\n  - {{ op: take, source: receiver, as: r0 }}\n  \
          - {{ op: resolve, this: r0, allowUnresolved: true, useSystemEnvironment: false, as: result }}\n\
          expect:\n  outcome: success\n{}",
-        hocon, extra
+        if skip { "lightbendSkip: true\n" } else { "" },
+        hocon,
+        extra
     );
     let (yaml, expected) = corpus_dir(&format!("tree-{}", name));
     std::fs::write(yaml.join("dr99-tree.yaml"), scenario).unwrap();
     if let Some(text) = lightbend {
         std::fs::write(expected.join("dr99-tree-expected.json"), text).unwrap();
+    }
+    if let Some(text) = txt {
+        std::fs::write(expected.join("dr99-tree-expected.txt"), text).unwrap();
     }
     const JSON_GAP: &[GapEntry] = &[("dr99", &[GapKind::JsonMismatch], "a stand-in")];
     (
@@ -1964,13 +2176,15 @@ fn tree_comparison() {
             Want::Fault,
         ),
         ("neither-resolved", RESOLVED, None, None, None, Want::Fault),
+        // Lightbend runs it and no -expected.txt says it stays unresolved:
+        // a fault before any step, whatever the result.
         (
             "neither-unresolved",
             UNRESOLVED,
             None,
             None,
             None,
-            Want::Pass,
+            Want::Fault,
         ),
         (
             "wants-unresolved",
@@ -1987,6 +2201,15 @@ fn tree_comparison() {
             Some(false),
             Some(r#"{"a": "x"}"#),
             Want::Pass,
+        ),
+        // A YAML json with isResolved: false is a fault of the fixture.
+        (
+            "wants-unresolved-with-a-yaml-json",
+            UNRESOLVED,
+            Some(r#"{"a": "x"}"#),
+            Some(false),
+            None,
+            Want::Fault,
         ),
         (
             "unresolved-with-a-file",
@@ -2097,6 +2320,228 @@ fn tree_comparison() {
             "want isResolved and the tree comparison to fail: {:?}",
             other
         ),
+    }
+}
+
+/// A scenario with no tree: Lightbend's -expected.txt decides for a scenario
+/// Lightbend runs, before any step; the result decides for a `lightbendSkip`
+/// one.
+#[test]
+fn no_tree_decided_by_expected_txt_or_result() {
+    const RESOLVED: &str = "a = \"1.0\"";
+    const UNRESOLVED: &str = "a = ${m}";
+    // (name, HOCON, lightbendSkip, -expected.txt, passes).
+    let cases: &[(&str, &str, bool, Option<&str>, bool)] = &[
+        (
+            "txt-unresolved",
+            UNRESOLVED,
+            false,
+            Some("isResolved: false\n"),
+            true,
+        ),
+        (
+            "txt-resolved",
+            UNRESOLVED,
+            false,
+            Some("isResolved: true\n"),
+            false,
+        ),
+        ("txt-no-line", UNRESOLVED, false, Some("getter:\n"), false),
+        ("skip-unresolved", UNRESOLVED, true, None, true),
+        ("skip-resolved", RESOLVED, true, None, false),
+    ];
+    for (name, hocon, skip, txt, passes) in cases {
+        let (alone, under_gap, _) = tree_case_with(name, hocon, None, None, None, *skip, *txt);
+        if *passes {
+            assert_eq!(alone.passed, ["dr99"], "{}", name);
+        } else {
+            assert_eq!(alone.failed, ["dr99"], "{}", name);
+            assert_eq!(under_gap.failed, ["dr99"], "{}", name);
+        }
+    }
+}
+
+/// A synthetic scenario `dr97-order` whose one source does not parse, so its
+/// `take` (step 0) raises a ParseError, with this `expect:` block and this
+/// Lightbend -expected.json and -expected.txt (each if given), run under a
+/// known gap that accepts that step error (or, for an error scenario, a
+/// category mismatch).
+fn step_error_case(name: &str, expect: &str, lightbend: Option<&str>, txt: Option<&str>) -> Tally {
+    let scenario = format!(
+        "description: an order self-check\n\
+         sources:\n  receiver:\n    parseString: |\n      a = {{\n\
+         build:\n  - {{ op: take, source: receiver, as: r0 }}\n  \
+         - {{ op: resolve, this: r0, allowUnresolved: false, useSystemEnvironment: false, as: result }}\n\
+         expect:\n{}",
+        expect
+    );
+    let (yaml, expected) = corpus_dir(&format!("order-{}", name));
+    std::fs::write(yaml.join("dr97-order.yaml"), scenario).unwrap();
+    if let Some(text) = lightbend {
+        std::fs::write(expected.join("dr97-order-expected.json"), text).unwrap();
+    }
+    if let Some(text) = txt {
+        std::fs::write(expected.join("dr97-order-expected.txt"), text).unwrap();
+    }
+    const STEP_GAP: &[GapEntry] = &[(
+        "dr97",
+        &[GapKind::StepError {
+            step: 0,
+            got: "ParseError",
+        }],
+        "a stand-in",
+    )];
+    const CATEGORY_GAP: &[GapEntry] = &[(
+        "dr97",
+        &[GapKind::WrongCategory {
+            want: "ResolveError",
+            got: "ParseError",
+        }],
+        "a stand-in",
+    )];
+    let gaps = if expect.contains("outcome: error") {
+        CATEGORY_GAP
+    } else {
+        STEP_GAP
+    };
+    run_corpus(&yaml, &expected, gaps)
+}
+
+/// The checks no known gap may accept come before a step error is acted on
+/// (xx docs/fixture-conventions.md, "Order"): a fixture whose two trees
+/// differ, a YAML json with isResolved: false, a success scenario Lightbend
+/// runs with no tree and no -expected.txt saying it stays unresolved, an
+/// unknown or missing errorCategory each fail the run, even where a known
+/// gap accepts the step error the scenario raises.
+#[test]
+fn fixture_faults_come_before_step_errors() {
+    const SUCCESS: &str = "  outcome: success\n";
+    // The control: a consistent fixture whose step error the gap accepts.
+    let control = step_error_case(
+        "control",
+        &format!("{}  json: '{{\"a\": 1}}'\n", SUCCESS),
+        Some(r#"{"a": 1}"#),
+        None,
+    );
+    assert_eq!(control.known_gaps, ["dr97"]);
+    let faults = [
+        (
+            "trees-differ",
+            format!("{}  json: '{{\"a\": 1}}'\n", SUCCESS),
+            Some(r#"{"a": 2}"#),
+            None,
+        ),
+        (
+            "yaml-json-unresolved",
+            format!("{}  isResolved: false\n  json: '{{\"a\": 1}}'\n", SUCCESS),
+            None,
+            None,
+        ),
+        ("no-tree-no-txt", SUCCESS.to_owned(), None, None),
+        (
+            "no-tree-txt-resolved",
+            SUCCESS.to_owned(),
+            None,
+            Some("isResolved: true\n"),
+        ),
+        (
+            "unknown-category",
+            "  outcome: error\n  errorCategory: Weird\n".to_owned(),
+            None,
+            None,
+        ),
+        (
+            "no-category",
+            "  outcome: error\n  errorAt: 0\n".to_owned(),
+            None,
+            None,
+        ),
+    ];
+    for (name, expect, lightbend, txt) in &faults {
+        let tally = step_error_case(name, expect, *lightbend, *txt);
+        assert_eq!(tally.failed, ["dr97"], "{}", name);
+        assert!(tally.known_gaps.is_empty(), "{}", name);
+    }
+    // The error-side control: a known category the step error does not
+    // have is a category mismatch, which the gap accepts.
+    let wrong = step_error_case(
+        "wrong-category",
+        "  outcome: error\n  errorCategory: ResolveError\n",
+        None,
+        None,
+    );
+    assert_eq!(wrong.known_gaps, ["dr97"]);
+}
+
+/// A synthetic error scenario resolving `hocon`, wanting `category`, run
+/// alone: whether it passes.
+fn category_case(name: &str, hocon: &str, category: &str) -> bool {
+    let scenario = format!(
+        "description: a category self-check\n\
+         sources:\n  receiver:\n    parseString: |\n      {}\n\
+         build:\n  - {{ op: take, source: receiver, as: r0 }}\n  \
+         - {{ op: resolve, this: r0, allowUnresolved: false, useSystemEnvironment: false, as: result }}\n\
+         expect:\n  outcome: error\n  errorCategory: {}\n",
+        hocon, category
+    );
+    let (yaml, expected) = corpus_dir(&format!("category-{}-{}", name, category));
+    std::fs::write(yaml.join("dr96-category.yaml"), scenario).unwrap();
+    let tally = run_corpus(&yaml, &expected, &[]);
+    assert!(tally.failed.len() + tally.passed.len() == 1, "{:?}", tally);
+    !tally.passed.is_empty()
+}
+
+/// An `extract` of a value of another type is a TypeError; of a null, which
+/// Lightbend raises as ConfigException.Null, it is in no category.
+#[test]
+fn extract_of_a_null_is_no_type_error() {
+    let run = |name: &str, hocon: &str| {
+        let scenario = format!(
+            "description: an extract self-check\n\
+             sources:\n  receiver:\n    parseString: |\n      {}\n\
+             build:\n  - {{ op: take, source: receiver, as: r0 }}\n  \
+             - {{ op: extract, this: r0, path: a, as: result }}\n\
+             expect:\n  outcome: error\n  errorAt: 1\n  errorCategory: TypeError\n",
+            hocon
+        );
+        let (yaml, expected) = corpus_dir(&format!("extract-{}", name));
+        std::fs::write(yaml.join("dr95-extract.yaml"), scenario).unwrap();
+        run_corpus(&yaml, &expected, &[])
+    };
+    assert_eq!(run("string", "a = x").passed, ["dr95"]);
+    assert_eq!(run("null", "a = null").failed, ["dr95"]);
+}
+
+/// An error matches its scenario's category exactly: each error rs.hocon
+/// raises meets its own category and no other (the runner once accepted
+/// any error whose message mentioned "resolve" as a TypeError or a
+/// CycleError).
+#[test]
+fn error_category_is_exact() {
+    let cases: &[(&str, &str, &str)] = &[
+        ("parse", "a = {", "ParseError"),
+        ("undefined", "a = ${missing}", "ResolveError"),
+        ("cycle", "a = ${b}\n      b = ${a}", "CycleError"),
+        ("concat", "a = [1] {x = 1}", "TypeError"),
+    ];
+    let all = [
+        "ParseError",
+        "ResolveError",
+        "CycleError",
+        "TypeError",
+        "NotResolved",
+    ];
+    for (name, hocon, category) in cases {
+        for other in all {
+            assert_eq!(
+                category_case(name, hocon, other),
+                other == *category,
+                "{} ({:?}) wanting {}",
+                name,
+                hocon,
+                other
+            );
+        }
     }
 }
 
