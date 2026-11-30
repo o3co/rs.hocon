@@ -32,6 +32,8 @@
 mod category;
 #[path = "common/fixtures.rs"]
 mod fixtures;
+#[path = "common/rs_c.rs"]
+mod rs_c;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -512,6 +514,28 @@ fn corpus_fixtures() {
         unpublished.is_empty(),
         "published known gaps not on disk as a run case (renamed or removed in xx.hocon?): {unpublished:?}"
     );
+    let waiting: Vec<&str> = rs_c::RS_C_SKIPPED
+        .iter()
+        .map(|(k, _)| *k)
+        .filter(|k| k.contains('/'))
+        .filter(|k| !on_disk.iter().any(|c| c == k))
+        .collect();
+    assert!(
+        waiting.is_empty(),
+        "RS_C_SKIPPED corpus cases not on disk (renamed or removed in xx.hocon?): {waiting:?}"
+    );
+    // A case that waits for the §10.3 port is not run (rs_c.rs).
+    let cases: Vec<String> = cases
+        .into_iter()
+        .filter(|c| {
+            let (group, stem) = c.split_once('/').unwrap();
+            let skip = rs_c::skipped(&format!("{group}/{}", fixtures::id(stem)));
+            if skip {
+                eprintln!("KNOWN GAP, NOT RUN {c}: {}", rs_c::RS_C_LIMITS);
+            }
+            !skip
+        })
+        .collect();
     fixtures::run_all("corpus", &cases, |case| {
         let (group, stem) = (case.split_once('/').unwrap().0.to_owned(), case.to_owned());
         // A thread with the 8 MiB a main thread gets: the resolution-limit
@@ -601,7 +625,7 @@ fn pinned_gap_needs_its_error() {
     const GAPS: &[Gap] = &[("g/rv1", Rejected, "r1"), ("g/rv2", NotLimit, "r2")];
     const PINS: &[(&str, &str)] = &[("g/rv1", "invalid unicode escape")];
     let parse = "ParseError at 4:6: invalid unicode escape";
-    let limit = "ResolveError at 1:1: resolved value too large: 9";
+    let limit = "ResolveError at 1:1: resolution limit exceeded after a cycle break: lookups";
     assert_eq!(
         verdict("g/rv1", Rejected, parse, GAPS, PINS),
         Ok(Some("r1"))

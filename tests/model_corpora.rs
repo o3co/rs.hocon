@@ -25,6 +25,8 @@
 
 #[path = "common/category.rs"]
 mod category;
+#[path = "common/rs_c.rs"]
+mod rs_c;
 
 use hocon::{Config, HoconError, HoconValue, ParseOptions, ResolveOptions, ScalarType};
 use std::collections::{BTreeMap, BTreeSet};
@@ -840,7 +842,16 @@ struct FamilyGap {
 
 /// Records gapped one by one (a family whose failures are mixed), with
 /// exactly their kinds; a record gap wins over its family's gap.
-const RECORD_GAPS: &[(&str, &[Kind], &str)] = &[];
+///
+/// The §10.3 resolution limits are rs-C's (common/rs_c.rs): these ×4 rings
+/// written twice expect ResolutionLimit; rs.hocon's own bound stops them with
+/// an error that is no limit category.
+const RECORD_GAPS: &[(&str, &[Kind], &str)] = &[
+    ("duplicate_0475", &[Kind::ErrorCategory], rs_c::RS_C_LIMITS),
+    ("duplicate_0721", &[Kind::ErrorCategory], rs_c::RS_C_LIMITS),
+    ("duplicate_0745", &[Kind::ErrorCategory], rs_c::RS_C_LIMITS),
+    ("duplicate_0887", &[Kind::ErrorCategory], rs_c::RS_C_LIMITS),
+];
 
 /// The failures of a family rs.hocon runs.
 const PORT_GAP: &str =
@@ -1169,6 +1180,12 @@ fn model_corpora() {
                 tally.push(format!("{family}: {} records, not run", recs.len()));
                 continue;
             }
+            // A record that waits for the §10.3 port is not run (rs_c.rs).
+            let (waiting, recs): (Vec<Record>, Vec<Record>) =
+                recs.into_iter().partition(|r| rs_c::skipped(&r.name));
+            for r in &waiting {
+                eprintln!("KNOWN GAP, NOT RUN {}: {}", r.name, rs_c::RS_C_LIMITS);
+            }
             let results: Vec<Vec<Failure>> = recs
                 .iter()
                 .map(|r| record_failures(r, BUDGET, mode_failures))
@@ -1177,6 +1194,14 @@ fn model_corpora() {
             eprintln!("{family}: {} records, {failing} fail", recs.len());
             tally.push(format!("{family}: {} records, {failing} fail", recs.len()));
             problems.extend(family_problems(&family, gap, RECORD_GAPS, &recs, &results));
+        }
+    }
+    for (name, _) in rs_c::RS_C_SKIPPED {
+        let record = !name.contains('/') && !name.contains("::");
+        if record && !names.contains_key(*name) {
+            problems.push(format!(
+                "RS_C_SKIPPED {name} names no published record — fix or remove the entry"
+            ));
         }
     }
     for (name, _, _) in RECORD_GAPS {

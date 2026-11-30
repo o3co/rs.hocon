@@ -12,16 +12,22 @@
 //! docs/resolution-model.md §0). Every fixture runner maps an rs.hocon error
 //! here, at the boundary, and compares the category exactly.
 //!
-//! rs.hocon raises an undefined substitution, a cycle, a concatenation of
-//! mismatched kinds (Lightbend's WrongType) and its own resolution bounds all
-//! as a `ResolveError`, told apart by the start of the message; an error that
-//! matches no category is `None`, which equals no expected category.
+//! rs.hocon raises an undefined substitution, a cycle and a concatenation of
+//! mismatched kinds (Lightbend's WrongType) all as a `ResolveError`, told
+//! apart by the start of the message; a resolution limit (§10.3, ported by
+//! rs-C) by the message §10.3 pins, [`RESOLUTION_LIMIT_MESSAGE`]. An error
+//! that matches no category is `None`, which equals no expected category.
 //!
 //! Include with `#[path = "common/category.rs"] mod category;`.
 
 #![allow(dead_code)]
 
 use hocon::{ConfigError, HoconError};
+
+/// What a resolution-limit error's message contains (resolution-model
+/// §10.3: "The message must contain `resolution limit exceeded after a cycle
+/// break`"). rs-C's error carries it.
+pub const RESOLUTION_LIMIT_MESSAGE: &str = "resolution limit exceeded after a cycle break";
 
 /// An error category of the fixtures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,11 +88,7 @@ pub fn of_hocon_error(e: &HoconError) -> Option<Category> {
                 Some(Category::Cycle)
             } else if m.starts_with("value concatenation requires same-kind operands") {
                 Some(Category::Type)
-            } else if m.starts_with("substitution cycle too complex to resolve: ")
-                || m.starts_with("resolved value too large: ")
-            {
-                // rs.hocon's own bounds on a resolve: its resolution-limit
-                // class, though they do not fire where §10.3's limits do.
+            } else if m.contains(RESOLUTION_LIMIT_MESSAGE) {
                 Some(Category::ResolutionLimit)
             } else {
                 None

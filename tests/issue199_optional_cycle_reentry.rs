@@ -19,6 +19,13 @@
 
 #[path = "common/fixtures.rs"]
 mod fixtures;
+#[path = "common/rs_c.rs"]
+mod rs_c;
+
+/// A test that waits for the §10.3 port (rs-C) is not run (`common/rs_c.rs`).
+fn waits_for_rs_c(test: &str) -> bool {
+    rs_c::skipped(&format!("issue199_optional_cycle_reentry::{test}"))
+}
 
 use std::path::PathBuf;
 
@@ -116,6 +123,9 @@ fn issue199_other_cycle_shapes_terminate() {
 /// turns it into an error promptly.
 #[test]
 fn issue199_runaway_nested_cycle_is_an_error() {
+    if waits_for_rs_c("issue199_runaway_nested_cycle_is_an_error") {
+        return;
+    }
     let src = "o.x = 2\no.x = ${?o}\no.y = { z = ${?o.y.z} }\no.y.z = ${?o}\no.x = ${?o.x}\n\
                o.y = { x = ${?o.y} }\no.y = ${?o.y.z}\no.y.q = ${?o.x}\n";
     let err = hocon::parse(src).expect_err("expected the value budget to stop it");
@@ -131,6 +141,9 @@ fn issue199_runaway_nested_cycle_is_an_error() {
 /// the 16-key array ring reaches 17 billion nodes) instead of after the field.
 #[test]
 fn issue199_doubling_rings_are_an_error() {
+    if waits_for_rs_c("issue199_doubling_rings_are_an_error") {
+        return;
+    }
     for (name, element) in [("array", "[${?a%}, ${?a%}]"), ("string", "${?a%}${?a%}x")] {
         let n = 16;
         let ring: String = (0..n)
@@ -159,6 +172,9 @@ fn issue199_doubling_rings_are_an_error() {
 /// before the guard.
 #[test]
 fn issue199_post_cut_resource_bounds() {
+    if waits_for_rs_c("issue199_post_cut_resource_bounds") {
+        return;
+    }
     let refs = |key: &str, n: usize| format!("${{?{key}}}").repeat(n);
     let w8 = format!(
         "a = {a}\nb = {b}\na = {a}\nb = {b}\n",
