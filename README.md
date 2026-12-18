@@ -495,7 +495,7 @@ Verified against [`hocon`](https://github.com/mockersf/hocon.rs) (mockersf) **v0
 |---|:---:|:---:|
 | Substitutions (`${path}`) | ✅ | ✅ |
 | Optional substitutions (`${?path}`) | ✅ | ✅ |
-| Include (`"..."` / `file(...)`) | ✅ | ✅ (not from `load_str` input) |
+| Include (`"..."` / `file(...)`) | ✅ | ✅ (from `load_str` only after a `load_file` on the same loader, which supplies the base path) |
 | `include required(...)` | ✅ | ❌ |
 | `include url(...)` | ❌ (by design — see [Known Limitations](#known-limitations)) | ✅ (`url-support` feature, on by default) |
 | Object/Array concatenation | ✅ | ✅ |

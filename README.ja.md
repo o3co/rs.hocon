@@ -484,7 +484,7 @@ defaults { size = 20 }  # merges: color stays, size updated
 |---|:---:|:---:|
 | 変数参照（`${path}`） | ✅ | ✅ |
 | オプショナルな変数参照（`${?path}`） | ✅ | ✅ |
-| Include（`"..."` / `file(...)`） | ✅ | ✅（`load_str` の入力からは不可） |
+| Include（`"..."` / `file(...)`） | ✅ | ✅（`load_str` の入力では、同じ loader で先に `load_file` したときだけ。その file が基準の path になる） |
 | `include required(...)` | ✅ | ❌ |
 | `include url(...)` | ❌（設計上の判断 — [既知の制約](#既知の制約) を参照） | ✅（`url-support` feature、デフォルトで有効） |
 | オブジェクト/配列の連結 | ✅ | ✅ |
