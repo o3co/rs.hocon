@@ -131,27 +131,14 @@ const XX67: &str = "resolution-model (o3co/xx.hocon#67, #125–#128 window): mer
      look-back views, restricted lookup, memo and the interim cycle rule — pending rs window \
      port";
 
-const XX134: &str = "o3co/xx.hocon#134: rs.hocon rejects a valid \\uXXXX surrogate-pair escape \
-     in a quoted string (ParseError \"invalid unicode escape\"), so the document fails to parse \
-     before it resolves";
-
 use Outcome::{Accepted, Mismatch, NotLimit, Rejected};
 
 /// Known gaps that hold only while the case fails with one particular error:
 /// (`group/id` of a [`KNOWN_GAPS`] entry, a substring its detail must
-/// contain). An outcome alone would accept any error: rv148 (`Rejected`)
-/// would take a resolution-limit error, and rv149 (`NotLimit`) any error
-/// that is not one, under a reason that names a parse error.
-const GAP_DETAILS: &[(&str, &str)] = &[
-    (
-        "resolution-model/rv148",
-        "ParseError at 4:6: invalid unicode escape",
-    ),
-    (
-        "resolution-model/rv149",
-        "ParseError at 4:6: invalid unicode escape",
-    ),
-];
+/// contain). An outcome alone would accept any error: a `Rejected` gap would
+/// take a resolution-limit error, and a `NotLimit` gap any error that is not
+/// one, whatever its reason names.
+const GAP_DETAILS: &[(&str, &str)] = &[];
 
 const KNOWN_GAPS: &[Gap] = &[
     // include-optional-prior (12)
@@ -231,9 +218,9 @@ const KNOWN_GAPS: &[Gap] = &[
     ("resolution-model/rv145", Mismatch, XX67),
     ("resolution-model/rv146", Mismatch, XX67),
     ("resolution-model/rv147", Accepted, XX67),
-    ("resolution-model/rv148", Rejected, XX134),
+    ("resolution-model/rv148", Mismatch, XX67),
     // An o3co-limit case: it must fail with a resolution-limit error.
-    ("resolution-model/rv149", NotLimit, XX134),
+    ("resolution-model/rv149", Accepted, XX67),
     ("resolution-model/rv150", Mismatch, XX67),
     ("resolution-model/rv154", Accepted, XX67),
     ("resolution-model/rv155", Mismatch, XX67),

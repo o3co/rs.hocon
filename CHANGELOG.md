@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A `\uXXXX` surrogate-pair escape in a quoted string is now one character
+  ([xx.hocon#134](https://github.com/o3co/xx.hocon/issues/134)).**
+  `"\uD83D\uDE00"` reads as U+1F600, as in Lightbend and JSON, in values,
+  keys, include file names and substitution path elements. It was an `invalid
+  unicode escape` parse error. An unpaired surrogate is still rejected with
+  that error (S1.2.6), since a Rust `String` cannot hold one.
+
 - **A stray `}` at the top level of a document without root braces
   silently dropped the rest of the document
   ([#211](https://github.com/o3co/rs.hocon/issues/211)).** `a = 1` / `}` /
