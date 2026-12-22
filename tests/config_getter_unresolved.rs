@@ -126,3 +126,43 @@ fn config_error_is_not_resolved_false_for_missing_key() {
         "ConfigError::is_not_resolved() must return false for missing-key error"
     );
 }
+
+fn deferred(src: &str) -> hocon::Config {
+    hocon::parse_string_with_options(
+        src,
+        ParseOptions::defaults().with_resolve_substitutions(false),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_collection_getter_reads_a_resolved_child_through_a_kept_stack() {
+    // `a` keeps `${missing}` under its object; `xs` ignores fallbacks and is
+    // resolved, so the peek reads it, for collection getters as for scalars.
+    let cfg = deferred("a = ${missing}\na = {xs = [1], o = {k = 2}}\n")
+        .resolve(hocon::ResolveOptions::defaults().with_allow_unresolved(true))
+        .unwrap();
+    assert!(!cfg.is_resolved());
+    assert_eq!(cfg.get_list("a.xs").unwrap().len(), 1);
+    assert_eq!(cfg.get_config("a.o").unwrap().get_i64("k").unwrap(), 2);
+    // A scalar getter on a list or an object is still a type error.
+    assert!(cfg
+        .get_string("a.xs")
+        .unwrap_err()
+        .message
+        .starts_with("expected "));
+}
+
+#[test]
+fn a_deferred_list_keeps_its_structure() {
+    // Only the unresolved item is a placeholder; the list is still a list.
+    let cfg = deferred("a = [1, ${b}]\nb = 2\n");
+    match cfg.get("a") {
+        Some(hocon::HoconValue::Array(items)) => {
+            assert_eq!(items.len(), 2);
+            assert!(matches!(items[0], hocon::HoconValue::Scalar(_)));
+            assert!(matches!(items[1], hocon::HoconValue::Placeholder(_)));
+        }
+        other => panic!("expected an array, got {other:?}"),
+    }
+}
