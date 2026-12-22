@@ -301,3 +301,15 @@ fn s14c_2_neither_path_resolves_still_errors() {
         err
     );
 }
+
+/// A surrogate-pair escape in an include name names the decoded file
+/// (o3co/xx.hocon#134).
+#[test]
+fn include_name_with_a_surrogate_pair_escape() {
+    let dir = tempdir().unwrap();
+    std::fs::write(dir.path().join("\u{1F600}.conf"), "x = 1").unwrap();
+    let main = dir.path().join("main.conf");
+    std::fs::write(&main, r#"include required("\uD83D\uDE00.conf")"#).unwrap();
+    let config = hocon::parse_file(&main).unwrap();
+    assert_eq!(config.get_i64("x").unwrap(), 1);
+}
