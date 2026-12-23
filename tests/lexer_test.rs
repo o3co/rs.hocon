@@ -268,3 +268,83 @@ fn lex_subst_list_suffix_double_suffix_errors() {
     let result = hocon::tokenize("x = ${X[][]}");
     assert!(result.is_err(), "${{X[][]}} must be a lex/parse error");
 }
+
+// ── Surrogate-pair escapes (xx.hocon#134) ────────────────────────────────────
+
+fn string_at_x(input: &str) -> String {
+    hocon::parse(input).unwrap().get_string("x").unwrap()
+}
+
+#[test]
+fn surrogate_pair_is_one_character() {
+    assert_eq!(string_at_x(r#"x="\uD83D\uDE00""#), "\u{1F600}");
+}
+
+#[test]
+fn surrogate_pair_hex_is_case_insensitive() {
+    assert_eq!(string_at_x(r#"x="\ud83d\ude00""#), "\u{1F600}");
+}
+
+#[test]
+fn surrogate_pair_range_limits() {
+    assert_eq!(string_at_x(r#"x="\uD800\uDC00""#), "\u{10000}");
+    assert_eq!(string_at_x(r#"x="\uDBFF\uDFFF""#), "\u{10FFFF}");
+}
+
+#[test]
+fn adjacent_surrogate_pairs() {
+    assert_eq!(
+        string_at_x(r#"x="\uD83D\uDE00\uD83D\uDE01""#),
+        "\u{1F600}\u{1F601}"
+    );
+}
+
+#[test]
+fn surrogate_pair_followed_by_text() {
+    assert_eq!(string_at_x(r#"x="a\uD83D\uDE00bc""#), "a\u{1F600}bc");
+}
+
+#[test]
+fn surrogate_pair_in_key() {
+    let config = hocon::parse(r#""\uD83D\uDE00" = 1, x = ${"\uD83D\uDE00"}"#).unwrap();
+    assert_eq!(config.get_i64("x").unwrap(), 1);
+}
+
+#[test]
+fn surrogate_pair_in_quoted_subst_path_element() {
+    assert_eq!(
+        string_at_x(r#"a { "\uD83D\uDE00" = v }, x = ${a."\uD83D\uDE00"}"#),
+        "v"
+    );
+}
+
+/// The token after a pair keeps its source column (12 characters per pair).
+#[test]
+fn surrogate_pair_advances_column() {
+    let tokens = hocon::tokenize(r#""\uD83D\uDE00" x"#).unwrap();
+    assert_eq!(tokens[0].value, "\u{1F600}");
+    assert_eq!(tokens[1].value, "x");
+    assert_eq!(tokens[1].col, 16);
+}
+
+#[test]
+fn unpaired_surrogate_stays_rejected() {
+    for input in [
+        r#"x="\uD83D""#,
+        r#"x="\uD83Da""#,
+        r#"x="\uD83D\n""#,
+        r#"x="\uD83D\u0041""#,
+        r#"x="\uD83D\uD83D\uDE00""#,
+        r#"x="\uD83D\uDE0""#,
+        r#"x="\uD83D\uZZZZ""#,
+        r#"x="\uDE00""#,
+        r#"x="\uDE00\uD83D""#,
+    ] {
+        let msg = hocon::parse(input).unwrap_err().to_string();
+        assert!(
+            msg.contains("invalid unicode escape"),
+            "input = {input}, msg = {msg}"
+        );
+        assert_eq!(parse_err_pos(&hocon::parse(input).unwrap_err()), (1, 4));
+    }
+}
