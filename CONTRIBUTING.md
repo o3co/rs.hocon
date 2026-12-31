@@ -103,7 +103,7 @@ stops, re-enable it in the Actions tab.
 
 Releases are cut by pushing a `v*` tag; `.github/workflows/publish.yml` does
 the rest. `Cargo.toml`'s `version` is not bumped by hand — the workflow sets it
-from the tag (`cargo set-version`) before testing and publishing.
+from the tag before publishing.
 
 1. **Release-prep PR** against `develop`, with one commit
    `chore(release): X.Y.Z` that:
@@ -113,9 +113,10 @@ from the tag (`cargo set-version`) before testing and publishing.
      (`[Unreleased]` compares from `vX.Y.Z`, plus a `[X.Y.Z]` line).
 2. **Tag** the merged commit on `develop` with `vX.Y.Z` and push the tag.
 3. **CI** (`publish.yml`) then:
-   1. sets the crate version from the tag;
-   2. fetches the fixtures and runs `cargo test`, `--features serde` and
-      `--all-features`;
+   1. in a job that can only read the repository, sets the crate version from
+      the tag, fetches the fixtures, runs `cargo test`, `--features serde` and
+      `--all-features`, and checks that the packaged crate builds;
+   2. in a second job, which compiles nothing, sets the version again;
    3. extracts the `## [X.Y.Z]` section of `CHANGELOG.md` as the release
       notes — a missing section fails the run before anything is published;
    4. creates the GitHub Release, then runs `cargo publish`.
