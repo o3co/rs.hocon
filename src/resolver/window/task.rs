@@ -13,8 +13,9 @@
 //! accessors compute the wrapped objects' answers first, from a work list
 //! ([`super::objects`]), and are dropped from one, so they do not recurse per
 //! level either. What still recurses on the host stack is a walk over one
-//! value's own nesting (converting a result, dropping it), which
-//! `MAX_VALUE_DEPTH` and the parser's `MAX_DOCUMENT_DEPTH` bound.
+//! value's own nesting (converting a result, dropping it). `MAX_VALUE_DEPTH`
+//! bounds the value of a substitution, and the parser's `MAX_DOCUMENT_DEPTH`
+//! the braces and brackets of one file.
 //!
 //! A caller `.await`s [`Exec::call`] at once: the call pushes the callee, the
 //! caller returns `Pending`, the driver runs the callee to completion, and

@@ -73,17 +73,17 @@ pub(crate) const MAX_DOCUMENT_DEPTH: usize = 128;
 /// concatenated object (`o = ${?x} { p = [${?o.p}] }`) is refused by the
 /// first check only. Past the limit the resolve fails with a
 /// [`ResolveError`](crate::error::ResolveError) at a substitution on the
-/// chain. The document's own nesting around the value adds at most its own
-/// levels. This is a limit of the host's stack, not one of the resolution
+/// chain. The document's own nesting around the value comes on top. This is a limit of the host's stack, not one of the resolution
 /// model's (§10.3 leaves host depth to each implementation).
 ///
 /// # Why 256
 ///
-/// Twice what a document may nest, so a value and the 128 levels a document
-/// may have around it make 384. On the 2 MiB a spawned thread gets, that
+/// Twice [`MAX_DOCUMENT_DEPTH`], so a value inside 128 levels of a document
+/// makes 384. (That limit counts the braces and brackets of one file; included
+/// files and dotted keys can add more levels, which nothing bounds yet.) On the 2 MiB a spawned thread gets, that
 /// leaves more than 5 KiB for one level. What a level needs depends on the
 /// platform: theoretically about 2 KiB for objects in a debug build on
 /// aarch64 macOS, and more on Windows, where 620 levels overflowed 2 MiB
-/// (over 3.3 KiB each). `tests/issue220_self_ref_chain_depth.rs` runs every
-/// walk on 1.5 MiB, so the margin is checked on each platform CI has.
+/// (over 3.3 KiB each). `tests/issue220_self_ref_chain_depth.rs` runs the
+/// walks over such a value on small threads, so each platform CI has checks it.
 pub(crate) const MAX_VALUE_DEPTH: usize = 256;

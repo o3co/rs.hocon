@@ -131,9 +131,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so does `o = ${?o} { k = … }`. What still recurses is a walk over one
   value's own nesting (converting or dropping a result), and that is now
   limited: **the value of a substitution may nest at most 256 levels**
-  (objects, lists, and what `allow_unresolved` keeps), so that with the 128
-  levels of a document around it, it fits a 2 MiB thread in a debug build
-  too. Past it the resolve fails with `resolved value nested too
+  (objects, lists, and what `allow_unresolved` keeps), so that inside
+  128 levels of a document it fits a 2 MiB thread in a debug build too.
+  (Included files and dotted keys can still add levels beyond those 128, as
+  before.) Past it the resolve fails with `resolved value nested too
   deeply: more than 256 levels of objects and lists` at a substitution on
   the chain. This covers a chain of keys that each nest the one before
   (`a1 = [${a0}]`, `a2 = [${a1}]`, …), which had no limit and could abort the

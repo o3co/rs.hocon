@@ -161,12 +161,16 @@ fn too_deep(r: Result<hocon::Config, HoconError>, key: &str, line: usize) {
 }
 
 /// `f` on a thread with three quarters of the stack a spawned thread gets.
-/// The thread is named, so an overflow says which step it was.
 fn on_small_stack<T: Send>(step: &str, f: impl FnOnce() -> T + Send) -> T {
+    on_stack(3 * 512, step, f)
+}
+
+/// The thread is named, so an overflow says which step it was.
+fn on_stack<T: Send>(kib: usize, step: &str, f: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|s| {
         std::thread::Builder::new()
             .name(step.to_string())
-            .stack_size(3 * 512 * 1024)
+            .stack_size(kib * 1024)
             .spawn_scoped(s, f)
             .unwrap()
             .join()
@@ -279,7 +283,70 @@ fn the_deepest_value_in_the_deepest_document_is_walked() {
                 .unwrap()
         });
         walk(&merged);
+        on_small_stack("render_hocon", || {
+            assert!(!cfg.render_hocon().unwrap().is_empty())
+        });
+        let with = on_small_stack("resolve_with", || {
+            hocon::parse_string_with_options(
+                &format!("r = {}", &src[src.find("out = ").unwrap() + 6..]),
+                hocon::ParseOptions::defaults().with_resolve_substitutions(false),
+            )
+            .unwrap()
+            .resolve_with(&cfg, hocon::ResolveOptions::defaults())
+            .unwrap()
+        });
+        walk(&with);
     }
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn the_deepest_value_is_read_through_serde() {
+    #[derive(serde::Deserialize)]
+    struct N {
+        v: Option<Box<N>>,
+        w: Option<Box<N>>,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum U {
+        Obj(HashMap<String, U>),
+        List(Vec<U>),
+    }
+    let levels = |n: &N| {
+        let (mut n, mut count) = (n, 0);
+        while let Some(next) = n.v.as_ref().or(n.w.as_ref()) {
+            (n, count) = (next, count + 1);
+        }
+        count
+    };
+    let mut src = String::from("k0 = {}\n");
+    for i in 1..LIMIT {
+        src += &format!("k{i} = {{ v = ${{k{}}} }}\n", i - 1);
+    }
+    // `list` is an object with a numeric key, read as a list (by value).
+    src += &format!(
+        "out = {o}${{k{k}}}{c}\nlist {{ \"0\" = {o}${{k{k}}}{c} }}\n",
+        o = "{ w = ".repeat(125),
+        k = LIMIT - 1,
+        c = " }".repeat(125)
+    );
+    let want = 125 + LIMIT - 1;
+    let cfg = on_small_stack("parse", || parse(&src).unwrap());
+    on_small_stack("serde struct", || {
+        assert_eq!(levels(&cfg.get_as::<N>("out").unwrap()), want)
+    });
+    on_small_stack("serde json", || {
+        assert!(cfg.get_as::<serde_json::Value>("out").unwrap().is_object())
+    });
+    on_small_stack("serde untagged", || match cfg.get_as::<U>("out").unwrap() {
+        U::Obj(o) => assert_eq!(o.len(), 1),
+        U::List(l) => panic!("a list of {}", l.len()),
+    });
+    // The costliest one gets all of what a spawned thread has.
+    on_stack(2048, "serde struct by value", || {
+        assert_eq!(levels(&cfg.get_as::<Vec<N>>("list").unwrap()[0]), want)
+    });
 }
 
 #[test]
