@@ -103,3 +103,38 @@ fn an_object_over_a_substitution_keeps_its_own_keys() {
     let out = resolve("a = {x = 1}\na = ${u}", "u = {z = 3}");
     assert_eq!(out.get_config("a").unwrap().keys(), ["x", "z"]);
 }
+
+/// What `resolve_with` leaves out stays out when more is resolved later, and
+/// is not read through a value kept unresolved.
+#[test]
+fn source_keys_stay_out_of_a_partly_resolved_result() {
+    let deferred = |s: &str| {
+        let deferred = ParseOptions::defaults().with_resolve_substitutions(false);
+        hocon::parse_string_with_options(s, deferred).unwrap()
+    };
+    let partly = || {
+        ResolveOptions::defaults()
+            .with_allow_unresolved(true)
+            .with_use_system_environment(false)
+    };
+
+    let first = hocon::parse("first = 1\nprivate = 42").unwrap();
+    let second = hocon::parse("second = 2").unwrap();
+    let out = deferred("x = ${first}\ny = ${second}")
+        .resolve_with(&first, partly())
+        .unwrap();
+    assert_eq!(out.keys(), ["x", "y"]);
+    assert_eq!(out.resolve(partly()).unwrap().keys(), ["x", "y"]);
+    let out = out
+        .resolve_with(&second, ResolveOptions::defaults())
+        .unwrap();
+    assert_eq!(out.keys(), ["x", "y"]);
+    assert_eq!(out.get_i64("x").unwrap(), 1);
+    assert_eq!(out.get_i64("y").unwrap(), 2);
+
+    let out = deferred("a = ${missing}\na = ${v}\na = { x = 1 }")
+        .resolve_with(&hocon::parse("v = { y = [2] }").unwrap(), partly())
+        .unwrap();
+    assert_eq!(out.get_i64("a.x").unwrap(), 1);
+    assert!(out.get_list("a.y").is_err());
+}

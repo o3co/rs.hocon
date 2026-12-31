@@ -241,3 +241,27 @@ fn a_long_object_concatenation_reads_each_key() {
     assert_eq!(cfg.get_i64("a.c").unwrap(), (n - 1) as i64);
     assert_eq!(cfg.get_config("a").unwrap().keys().len(), n + 1);
 }
+
+#[test]
+fn long_overlays_are_read_through_an_alias() {
+    // `a = ${p0}` / … / `a = ${p19}`: one walk overlay of twenty layers,
+    // listed through the alias `b` first; `c` joins one object twenty times.
+    let n = 20;
+    let mut src = String::from("b = ${a}\n");
+    src += &lines(n, |i| {
+        format!("p{i} = {{ k{i} = {i}, c = {i}, d = {{ k{i} = {i} }} }}")
+    });
+    src += &lines(n, |i| format!("a = ${{p{i}}}"));
+    src += "p = { x = {} }\n";
+    src += &format!("c = {}\n", "${p}".repeat(n));
+    let cfg = parse(&src).unwrap();
+    for o in ["a", "b"] {
+        for i in 0..n {
+            assert_eq!(cfg.get_i64(&format!("{o}.k{i}")).unwrap(), i as i64);
+            assert_eq!(cfg.get_i64(&format!("{o}.d.k{i}")).unwrap(), i as i64);
+        }
+        assert_eq!(cfg.get_i64(&format!("{o}.c")).unwrap(), (n - 1) as i64);
+        assert_eq!(cfg.get_config(o).unwrap().keys().len(), n + 2);
+    }
+    assert!(cfg.get_config("c.x").unwrap().keys().is_empty());
+}

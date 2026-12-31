@@ -34,8 +34,17 @@ use super::values::{
 /// the prefix length (§10.2 item 6).
 type KeyPrefix = (Rc<RefCell<Vec<String>>>, usize);
 
-/// Key → the layers of an overlay that hold it, top first.
-type LayerIndex = Rc<HashMap<String, Vec<Rc<Obj>>>>;
+/// An overlay's index from keys to layers.
+#[derive(Default)]
+enum Index {
+    /// Not asked for yet.
+    #[default]
+    Unknown,
+    /// Not indexed: the layers are scanned.
+    Scan,
+    /// Key → the layers that hold it, top first.
+    Built(HashMap<String, Rc<[Rc<Obj>]>>),
+}
 
 /// An object's field map, key order kept.
 pub(crate) type Fields = Rc<IndexMap<String, Rc<Slot>>>;
@@ -81,9 +90,9 @@ struct Overlay {
     /// §10.2 item 6: the keys of an overlay that an outer one walked first,
     /// as a prefix of the outer list.
     kref: RefCell<Option<KeyPrefix>>,
-    /// §10.2 item 1: each key's layers (top first), built once
+    /// §10.2 item 1: each key's layers (top first), decided once
     /// ([`Overlay::index_layers`]).
-    index: RefCell<Option<LayerIndex>>,
+    index: RefCell<Index>,
 }
 
 struct Substituted {
@@ -137,7 +146,7 @@ impl Obj {
             fields: RefCell::new(None),
             keys: RefCell::new(None),
             kref: RefCell::new(None),
-            index: RefCell::new(None),
+            index: RefCell::default(),
         }))
     }
 
@@ -181,8 +190,9 @@ impl Obj {
     }
 
     /// Key `k`'s field from what is already known: `Err` names a wrapped
-    /// object whose field of `k` is needed first.
-    fn try_field(&self, k: &str) -> Field {
+    /// object whose field of `k` is needed first. `fold` is where an earlier
+    /// call for the same key stopped.
+    fn try_field(&self, k: &str, fold: &mut Fold) -> Field {
         match &self.kind {
             Kind::Plain { fields, .. } => Ok(fields.get(k).cloned()),
             Kind::Patch {
@@ -193,8 +203,8 @@ impl Obj {
                 }
                 known_field(base, k)
             }
-            Kind::Overlay(o) => o.fold_field(k, &mut |l| known_field(l, k)),
-            Kind::Substituted(s) => s.field_with(k, &mut |b| known_field(b, k)),
+            Kind::Overlay(o) => o.fold_field(k, fold),
+            Kind::Substituted(s) => s.field(k),
         }
     }
 
@@ -265,7 +275,7 @@ impl Obj {
                 // the same entries, the same item 9 skip, the same F2 stop),
                 // through an index from keys to layers, so no key is asked of
                 // a layer that does not hold it.
-                o.index_layers();
+                self.index_for_iteration();
                 let keys = self.field_keys();
                 let mut out = IndexMap::with_capacity(keys.len());
                 for k in keys.iter() {
@@ -281,6 +291,7 @@ impl Obj {
                 if let Some(f) = s.fields.borrow().as_ref() {
                     return f.clone();
                 }
+                self.index_for_iteration();
                 let keys = s.base.field_keys();
                 let mut out = IndexMap::with_capacity(keys.len());
                 for k in keys.iter() {
@@ -424,21 +435,41 @@ impl Obj {
     /// per field, the objects the fold reaches, each once, since each keeps
     /// its answer), and the native stack does not grow with the nesting.
     pub(crate) fn get_field(&self, k: &str) -> Option<Rc<Slot>> {
+        let mut fold = Fold::default();
         loop {
-            match self.try_field(k) {
+            let first = match self.try_field(k, &mut fold) {
                 Ok(f) => return f,
-                Err(first) => {
-                    let mut todo = vec![first];
-                    while let Some(o) = todo.last().cloned() {
-                        match o.try_field(k) {
-                            Ok(_) => {
-                                todo.pop();
-                            }
-                            Err(next) => todo.push(next),
-                        }
+                Err(first) => first,
+            };
+            let mut todo = vec![(first, Fold::default())];
+            while let Some((o, fold)) = todo.last_mut() {
+                match o.try_field(k, fold) {
+                    Ok(_) => {
+                        todo.pop();
                     }
+                    Err(next) => todo.push((next, Fold::default())),
                 }
             }
+        }
+    }
+
+    /// Before every key of this object is asked for: index the overlay it
+    /// is, or that it wraps (§10.2 item 1).
+    fn index_for_iteration(&self) {
+        let mut below: Rc<Obj> = match &self.kind {
+            Kind::Plain { .. } => return,
+            Kind::Overlay(o) => return o.index_layers(),
+            Kind::Patch { base, .. } => base.clone(),
+            Kind::Substituted(s) => s.base.clone(),
+        };
+        loop {
+            let next = match &below.kind {
+                Kind::Plain { .. } => return,
+                Kind::Overlay(o) => return o.index_layers(),
+                Kind::Patch { base, .. } => base.clone(),
+                Kind::Substituted(s) => s.base.clone(),
+            };
+            below = next;
         }
     }
 
@@ -647,6 +678,7 @@ impl Obj {
         if let Some(i) = self.inert.get() {
             return i;
         }
+        self.index_for_iteration();
         let keys = self.field_keys();
         let mut ok = true;
         'keys: for k in keys.iter() {
@@ -675,7 +707,7 @@ impl Obj {
             *o.fields.borrow_mut() = None;
             *o.keys.borrow_mut() = None;
             *o.kref.borrow_mut() = None;
-            *o.index.borrow_mut() = None;
+            *o.index.borrow_mut() = Index::Unknown;
         }
     }
 
@@ -725,7 +757,7 @@ impl Obj {
         match &mut self.kind {
             Kind::Plain { .. } => return,
             Kind::Overlay(o) => {
-                *o.index.get_mut() = None; // it shares the layers
+                *o.index.get_mut() = Index::Unknown; // it shares the layers
                 out.extend(o.layers.get_mut().drain(..));
                 return;
             }
@@ -769,8 +801,26 @@ fn wraps_overlay(o: &Rc<Obj>) -> bool {
 /// compute it first ([`known_field`]).
 type Field = Result<Option<Rc<Slot>>, Rc<Obj>>;
 
-/// Gives a wrapped object's [`Field`].
-type KnownField<'a> = dyn FnMut(&Rc<Obj>) -> Field + 'a;
+/// How far [`Overlay::fold_field`] got with one key, so that a fold that had
+/// to wait for a layer's field goes on from that layer.
+#[derive(Default)]
+struct Fold {
+    /// The indexed layers that hold the key; None: scan the overlay's own.
+    layers: Option<Rc<[Rc<Obj>]>>,
+    started: bool,
+    /// The next layer to ask, from the top.
+    next: usize,
+    /// A concatenation's overlay: the fields met, top first.
+    found: Vec<Rc<Slot>>,
+    /// A walk's overlay: the first field met, and the fold so far when more
+    /// than that field is in it.
+    first: Option<Rc<Slot>>,
+    st: Option<Vec<Val>>,
+    /// §10.2 item 9: every entry folded so far, by identity, and whether a
+    /// value kept unresolved was met.
+    seen: HashSet<usize>,
+    kept: bool,
+}
 
 /// `o`'s field of `k` if it is known without computing anything, else the
 /// object (`o`, or the first below its patches) that must compute it.
@@ -857,11 +907,12 @@ impl Overlay {
     /// costs the sum of the layers' key counts, and so does the field map
     /// built through it.
     fn index_layers(&self) {
+        if !matches!(*self.index.borrow(), Index::Unknown) {
+            return;
+        }
         let layers = self.layers.borrow();
-        if self.index.borrow().is_some()
-            || layers.len() <= INDEX_ABOVE
-            || layers.iter().any(wraps_overlay)
-        {
+        if layers.len() <= INDEX_ABOVE || layers.iter().any(wraps_overlay) {
+            *self.index.borrow_mut() = Index::Scan;
             return;
         }
         let mut idx: HashMap<String, Vec<Rc<Obj>>> = HashMap::new();
@@ -870,94 +921,108 @@ impl Overlay {
                 idx.entry(k.clone()).or_default().push(layer.clone());
             }
         }
-        *self.index.borrow_mut() = Some(Rc::new(idx));
+        *self.index.borrow_mut() =
+            Index::Built(idx.into_iter().map(|(k, ls)| (k, ls.into())).collect());
     }
 
     /// The layers to ask for key `k`, top first: those that hold it when the
-    /// index is built, else all of them.
-    fn layers_for(&self, k: &str) -> Vec<Rc<Obj>> {
-        match self.index.borrow().as_ref() {
-            Some(idx) => idx.get(k).cloned().unwrap_or_default(),
-            None => self.layers.borrow().iter().cloned().collect(),
+    /// index is built; None: all of them.
+    fn layers_for(&self, k: &str) -> Option<Rc<[Rc<Obj>]>> {
+        match &*self.index.borrow() {
+            Index::Built(idx) => Some(idx.get(k).cloned().unwrap_or_else(|| Rc::new([]))),
+            Index::Unknown | Index::Scan => None,
         }
     }
 
-    /// Key `k`'s field, kept once computed. `layer_field` gives a layer's
-    /// field of `k`, or names the layer whose field is not known yet (then
-    /// nothing is kept, and this is asked again once it is).
-    fn fold_field(&self, k: &str, layer_field: &mut KnownField<'_>) -> Field {
+    /// Key `k`'s field, kept once computed; `Err` names the layer whose field
+    /// is not known yet, and the next call with the same `fold` goes on there.
+    fn fold_field(&self, k: &str, fold: &mut Fold) -> Field {
         if let Some(f) = self.fields.borrow().as_ref() {
             return Ok(f.get(k).cloned());
         }
         if let Some(hit) = self.cache.borrow().get(k) {
             return Ok(hit.clone());
         }
-        if self.chain.get() {
-            // A concatenation's overlay is complete when it is first read; a
-            // walk's may still grow, so only its field map builds the index.
-            self.index_layers();
+        let chain = self.chain.get();
+        if !fold.started {
+            fold.started = true;
+            if chain {
+                // A concatenation's overlay is complete when it is first
+                // read; a walk's may still grow, so only an iteration of it
+                // builds the index.
+                self.index_layers();
+            }
+            fold.layers = self.layers_for(k);
         }
-        let layers = self.layers_for(k);
-        let r = if self.chain.get() {
-            // §1.3 rule 1, §10.2 item 1: the layers are the objects one
-            // concatenation joined, top first, and each join folds the new
-            // object over the result so far: the slots down to the first
-            // layer whose own stack ignores fallbacks (F2), folded bottom up,
-            // item 9's skip judged against the joining object's entries only.
-            let mut found: Vec<Rc<Slot>> = Vec::new();
-            for layer in &layers {
-                if let Some(f) = layer_field(layer)? {
-                    let stop = stack_ignores_fallbacks(&f.stack);
-                    found.push(f);
-                    if stop {
-                        break;
-                    }
-                }
+        loop {
+            // One layer at a time: the fold mostly stops early (F2), so the
+            // layers below are not even listed.
+            let layer = match &fold.layers {
+                Some(ls) => ls.get(fold.next).cloned(),
+                None => self.layers.borrow().get(fold.next).cloned(),
+            };
+            let Some(layer) = layer else { break };
+            let f = known_field(&layer, k)?;
+            fold.next += 1;
+            let Some(f) = f else { continue };
+            // §1.3 rule 1, §10.2 item 1: a concatenation's layers are the
+            // objects it joined, top first, and each join folds the new
+            // object over the result so far, so the slots down to the first
+            // whose own stack ignores fallbacks (F2) are collected here and
+            // folded bottom up. A walk's are folded in turn, top first, until
+            // the fold ignores fallbacks.
+            let stop = if chain {
+                let stop = stack_ignores_fallbacks(&f.stack);
+                fold.found.push(f);
+                stop
+            } else {
+                fold.add(f)
+            };
+            if stop {
+                break;
             }
-            chain_fold(found)
+        }
+        let r = if chain {
+            chain_fold(std::mem::take(&mut fold.found))
         } else {
-            // Each layer in turn, top first, until the fold stops (F2).
-            let mut first: Option<Rc<Slot>> = None;
-            let mut st: Vec<Val> = Vec::new();
-            let mut owned = false;
-            // §10.2 item 9: every entry folded so far, by identity, and
-            // whether a value kept unresolved was met.
-            let mut seen: HashSet<usize> = HashSet::new();
-            let mut kept = false;
-            for layer in &layers {
-                let Some(f) = layer_field(layer)? else {
-                    continue;
-                };
-                let fs = &f.stack;
-                if first.is_none() {
-                    st = (**fs).clone();
-                    first = Some(f.clone());
-                } else if !kept && folded_already(fs, &seen) {
-                    // A layer whose stack holds only inert entries already in
-                    // the fold adds nothing.
-                    continue;
-                } else {
-                    owned = true;
-                    st = fold_into(st, fs);
-                }
-                for x in fs.iter() {
-                    seen.insert(x.id());
-                }
-                kept = kept || fs.iter().any(Val::is_unresolved);
-                if stack_ignores_fallbacks(&st) {
-                    break;
-                }
-            }
-            first.map(|f| {
-                if owned {
-                    Slot::new(Rc::new(st), f.path.clone(), true)
-                } else {
-                    f
-                }
+            let st = fold.st.take();
+            fold.first.take().map(|f| match st {
+                Some(st) => Slot::new(Rc::new(st), f.path.clone(), true),
+                None => f,
             })
         };
         self.cache.borrow_mut().insert(k.to_string(), r.clone());
         Ok(r)
+    }
+}
+
+impl Fold {
+    /// Fold the next layer's field `f` under a walk's overlay's result so
+    /// far; true when the result then ignores fallbacks (F2).
+    fn add(&mut self, f: Rc<Slot>) -> bool {
+        let stop = match &self.first {
+            None => stack_ignores_fallbacks(&f.stack),
+            Some(first) => {
+                if !self.kept && folded_already(&f.stack, &self.seen) {
+                    // A layer whose stack holds only inert entries already in
+                    // the fold adds nothing.
+                    return false;
+                }
+                let st = self.st.take().unwrap_or_else(|| (*first.stack).clone());
+                let st = fold_into(st, &f.stack);
+                let stop = stack_ignores_fallbacks(&st);
+                self.st = Some(st);
+                stop
+            }
+        };
+        if !stop {
+            self.seen.extend(f.stack.iter().map(Val::id));
+            self.kept = self.kept || f.stack.iter().any(Val::is_unresolved);
+        }
+        if self.first.is_none() {
+            self.first = Some(f);
+        }
+        stop
     }
 }
 
@@ -1072,17 +1137,16 @@ fn overlay_keys(this: &Rc<Obj>) -> Rc<Vec<String>> {
 }
 
 impl Substituted {
-    /// Key `k`'s field, kept once computed; as [`Overlay::fold_field`],
-    /// `base_field` gives the base's field or names the base when it is not
-    /// known yet.
-    fn field_with(&self, k: &str, base_field: &mut KnownField<'_>) -> Field {
+    /// Key `k`'s field, kept once computed; `Err` names the base when its
+    /// field is not known yet.
+    fn field(&self, k: &str) -> Field {
         if let Some(f) = self.fields.borrow().as_ref() {
             return Ok(f.get(k).cloned());
         }
         if let Some(hit) = self.cache.borrow().get(k) {
             return Ok(hit.clone());
         }
-        let Some(mut f) = base_field(&self.base)? else {
+        let Some(mut f) = known_field(&self.base, k)? else {
             self.cache.borrow_mut().insert(k.to_string(), None);
             return Ok(None);
         };

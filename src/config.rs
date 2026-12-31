@@ -29,6 +29,10 @@ pub struct Config {
     /// (resolution-model §2): what `resolve`, `resolve_with` and
     /// `with_fallback` work on. None for a Config built from values.
     pub(crate) tree: Option<crate::resolver::Tree>,
+    /// After a `resolve_with` that left something unresolved: the keys the
+    /// receiver defines. `tree` holds the source's as well, for the
+    /// substitutions still to come; a later resolve leaves them out again.
+    pub(crate) receiver_keys: Option<crate::resolver::KeyShape>,
 }
 
 // A Config may be shared across threads: the document tree it keeps is plain
@@ -57,6 +61,7 @@ impl Config {
             parse_base_dir: None,
             origin_description: None,
             tree: None,
+            receiver_keys: None,
         }
     }
 
@@ -71,6 +76,7 @@ impl Config {
             parse_base_dir: None,
             origin_description,
             tree: None,
+            receiver_keys: None,
         }
     }
 
@@ -90,6 +96,7 @@ impl Config {
             parse_base_dir,
             origin_description,
             tree: Some(tree),
+            receiver_keys: None,
         }
     }
 
@@ -152,11 +159,15 @@ impl Config {
                 parse_base_dir: self.parse_base_dir.clone(),
                 origin_description: self.origin_description.clone(),
                 tree: self.tree.clone(),
+                receiver_keys: self.receiver_keys.clone(),
             });
         }
 
         let tree = self.tree_or_values();
-        let fields = crate::resolver::resolve_tree(&tree, &self.internal_opts(&opts))?;
+        let mut fields = crate::resolver::resolve_tree(&tree, &self.internal_opts(&opts))?;
+        if let Some(keys) = &self.receiver_keys {
+            keep_receiver_keys(&mut fields, keys);
+        }
         let resolved = !crate::resolver::contains_placeholders_in_hocon_map(&fields);
         Ok(Config {
             root: fields,
@@ -166,6 +177,11 @@ impl Config {
             // Still unresolved (allow_unresolved): the tree resolves again
             // once the missing values are there.
             tree: if resolved { None } else { Some(tree) },
+            receiver_keys: if resolved {
+                None
+            } else {
+                self.receiver_keys.clone()
+            },
         })
     }
 
@@ -205,6 +221,7 @@ impl Config {
                 parse_base_dir: self.parse_base_dir.clone(),
                 origin_description: self.origin_description.clone(),
                 tree: self.tree.clone(),
+                receiver_keys: self.receiver_keys.clone(),
             });
         }
 
@@ -212,7 +229,11 @@ impl Config {
         let merged = crate::resolver::with_fallback_tree(&receiver, &source.tree_or_values());
         let mut fields = crate::resolver::resolve_tree(&merged, &self.internal_opts(&opts))?;
         // Recursive filter using receiver's pre-merge shape.
-        keep_receiver_keys(&mut fields, &crate::resolver::key_shape(&receiver));
+        let keys = match &self.receiver_keys {
+            Some(keys) => keys.clone(),
+            None => crate::resolver::key_shape(&receiver),
+        };
+        keep_receiver_keys(&mut fields, &keys);
         let resolved = !crate::resolver::contains_placeholders_in_hocon_map(&fields);
         Ok(Config {
             root: fields,
@@ -220,6 +241,7 @@ impl Config {
             parse_base_dir: self.parse_base_dir.clone(),
             origin_description: self.origin_description.clone(),
             tree: if resolved { None } else { Some(merged) },
+            receiver_keys: if resolved { None } else { Some(keys) },
         })
     }
 
@@ -815,20 +837,41 @@ fn value_contains_placeholder(value: &HoconValue) -> bool {
 }
 
 /// Keep only the keys the receiver defines (`shape`), at every level where its
-/// value is an object.
+/// value is an object, also inside a value kept unresolved (the getters read
+/// through it).
 fn keep_receiver_keys(
     resolved: &mut IndexMap<String, HoconValue>,
     shape: &crate::resolver::KeyShape,
 ) {
-    resolved.retain(|k, v| match shape.0.get(k) {
-        None => false,
-        Some(inner) => {
-            if let (HoconValue::Object(fields), Some(inner)) = (v, inner) {
-                keep_receiver_keys(fields, inner);
-            }
+    resolved.retain(|k, v| match (shape.0.get(k), v) {
+        (None, _) => false,
+        (Some(Some(inner)), HoconValue::Object(fields)) => {
+            keep_receiver_keys(fields, inner);
             true
         }
+        (Some(Some(inner)), HoconValue::Placeholder(p)) => {
+            keep_receiver_keys_in_kept(&mut p.kept, inner);
+            true
+        }
+        _ => true,
     });
+}
+
+/// [`keep_receiver_keys`] in the objects of a kept stack.
+fn keep_receiver_keys_in_kept(kept: &mut [Kept], shape: &crate::resolver::KeyShape) {
+    for k in kept {
+        if let Kept::Obj { fields, .. } = k {
+            fields.retain(|k, st| match shape.0.get(k) {
+                None => false,
+                Some(inner) => {
+                    if let Some(inner) = inner {
+                        keep_receiver_keys_in_kept(st, inner);
+                    }
+                    true
+                }
+            });
+        }
+    }
 }
 
 #[cfg(test)]
