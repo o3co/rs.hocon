@@ -26,8 +26,8 @@ use super::error::Error;
 use crate::value::{ScalarType, ScalarValue};
 
 use super::values::{
-    addr, carries_stack, field_resolved, is_inert, stack_ignores_fallbacks, Lst, Path, Slot, Subst,
-    Unresolved, Val,
+    addr, carries_stack, field_resolved, is_inert, max_depth, stack_ignores_fallbacks, Lst, Path,
+    Slot, Subst, Unresolved, Val,
 };
 
 /// The keys of an overlay that an outer one walked first: the outer list and
@@ -58,6 +58,8 @@ pub(crate) struct Obj {
     unres: RefCell<Option<Rc<Vec<String>>>>,
     carl: RefCell<Option<Rc<Vec<String>>>>,
     flagc: Cell<Option<bool>>,
+    /// [`Val::depth`], kept while an overlay is still extended.
+    depth: Cell<usize>,
 }
 
 enum Kind {
@@ -105,7 +107,21 @@ struct Substituted {
 
 impl Obj {
     fn make(kind: Kind) -> Rc<Obj> {
+        let held = |s: &Rc<Slot>| 1 + max_depth(&s.stack);
+        let depth = match &kind {
+            Kind::Plain { fields, .. } => fields.values().map(held).max().unwrap_or(1),
+            Kind::Patch { base, field, .. } => base.depth().max(field.as_ref().map_or(1, held)),
+            Kind::Overlay(o) => o
+                .layers
+                .borrow()
+                .iter()
+                .map(|l| l.depth())
+                .max()
+                .unwrap_or(1),
+            Kind::Substituted(s) => s.base.depth(),
+        };
         Rc::new(Obj {
+            depth: Cell::new(depth),
             kind,
             res: Cell::new(None),
             car: Cell::new(None),
@@ -158,6 +174,11 @@ impl Obj {
             cache: RefCell::new(HashMap::new()),
             fields: RefCell::new(None),
         }))
+    }
+
+    /// See [`Val::depth`].
+    pub(crate) fn depth(&self) -> usize {
+        self.depth.get()
     }
 
     pub(crate) fn is_overlay(&self) -> bool {
@@ -715,6 +736,7 @@ impl Obj {
     /// owns it (§3.2 W5: one overlay per walk).
     pub(crate) fn overlay_append(&self, layer: Rc<Obj>) {
         if let Kind::Overlay(o) = &self.kind {
+            self.depth.set(self.depth().max(layer.depth()));
             o.layers.borrow_mut().push_back(layer);
             self.changed();
         }
@@ -724,6 +746,7 @@ impl Obj {
     /// still owns it ([`consolidate`]).
     fn overlay_push_top(&self, layer: Rc<Obj>) {
         if let Kind::Overlay(o) = &self.kind {
+            self.depth.set(self.depth().max(layer.depth()));
             o.layers.borrow_mut().push_front(layer);
             self.changed();
         }

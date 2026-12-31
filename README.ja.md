@@ -433,7 +433,7 @@ double でアンダーフローする負の数（`-1e-400`。`-0.0` としてバ
 |------|------|
 | `HoconError` | パース関数、`from_str` / `from_file`、`Config::resolve` が返します。以下のいずれかのエラー（`Parse`、`Resolve`、`Io`、`NotResolved`、`Config`）を包みます |
 | `ParseError` | レキシング/パース時の構文エラー（行・列番号を含む） |
-| `ResolveError` | 変数参照の失敗、循環参照、必須変数の欠落 |
+| `ResolveError` | 変数参照の失敗、循環参照、必須変数の欠落。循環するオプショナル置換が制限を超える処理を必要とするとき、`kind` は `ResolveErrorKind::ResolutionLimit` |
 | `NotResolvedError` | 未解決の変数参照が残っているソース設定に対して `resolve_with` を呼んだ |
 | `ConfigError` | 値アクセス時のキー欠落・型不一致 |
 | `ConfigError`（「値がまだ解決されていない」は `.is_not_resolved()` で検出） | 未解決の置換プレースホルダーを含むパスへのゲッター呼び出し（v1.4.0） |
@@ -748,6 +748,8 @@ API の詳細ドキュメントは [docs.rs](https://docs.rs/hocon-parser) を�
   `catch_unwind` でも止められないため、制限はオーバーフローの後ではなく前に置く必要があります。
   128 は `serde_json` の制限で、`jsonc` アダプターが以前から強制しているものであり、spawn した
   スレッドが得る 2 MiB のスタックでも保たれます。
+- **値のネスト深度:** 置換は、書かれたどのドキュメントよりも深く値をネストできます
+  （`a1 = [${a0}]`、`a2 = [${a1}]`、…）。同じ理由で、置換の値は 256 段までに制限されます。
 - **マッピングされるパスの深さ:** 環境変数の `__` セグメントと `.properties` のドット区切りキーは
   64 セグメントまでに制限されます。ts.hocon と py.hocon と同じです。
 

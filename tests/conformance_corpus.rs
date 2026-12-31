@@ -32,8 +32,6 @@
 mod category;
 #[path = "common/fixtures.rs"]
 mod fixtures;
-#[path = "common/rs_c.rs"]
-mod rs_c;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -113,10 +111,6 @@ enum Outcome {
 /// published: neither a pass nor a failure.
 type Gap = (&'static str, Outcome, &'static str);
 
-/// §10.3 limit cases that resolve without the limits (rs-C ports them): the
-/// document loads where the limit would stop it.
-const RS_C: &str = rs_c::RS_C_LIMITS;
-
 use Outcome::{Accepted, Mismatch, NotLimit, Rejected};
 
 /// Known gaps that hold only while the case fails with one particular error:
@@ -126,14 +120,7 @@ use Outcome::{Accepted, Mismatch, NotLimit, Rejected};
 /// one, whatever its reason names.
 const GAP_DETAILS: &[(&str, &str)] = &[];
 
-const KNOWN_GAPS: &[Gap] = &[
-    // resolution-model: the §10.3 limits (rs-C). rv140 is not run at all
-    // (common/rs_c.rs); rv142, rv147 and rv149 do the work rv141, rv146 and
-    // rv148 do, which load under the limits, so they run, and load.
-    ("resolution-model/rv142", Accepted, RS_C),
-    ("resolution-model/rv147", Accepted, RS_C),
-    ("resolution-model/rv149", Accepted, RS_C),
-];
+const KNOWN_GAPS: &[Gap] = &[];
 
 /// Known gaps whose xx.hocon PR has merged. Each must be on disk as a case
 /// this file runs: a key that is not on disk would otherwise count as not yet
@@ -368,45 +355,6 @@ fn corpus_fixtures() {
         unpublished.is_empty(),
         "published known gaps not on disk as a run case (renamed or removed in xx.hocon?): {unpublished:?}"
     );
-    // The RS_C_LIMITS gaps are exactly rs_c::RS_C_GAPS's corpus cases.
-    let mut ours: Vec<&str> = KNOWN_GAPS
-        .iter()
-        .filter(|(_, _, r)| *r == RS_C)
-        .map(|(k, _, _)| *k)
-        .collect();
-    let mut listed: Vec<&str> = rs_c::RS_C_GAPS
-        .iter()
-        .copied()
-        .filter(|k| k.contains('/'))
-        .collect();
-    ours.sort_unstable();
-    listed.sort_unstable();
-    assert_eq!(
-        ours, listed,
-        "the corpus's RS_C_LIMITS gaps differ from rs_c::RS_C_GAPS"
-    );
-    let waiting: Vec<&str> = rs_c::RS_C_SKIPPED
-        .iter()
-        .map(|(k, _)| *k)
-        .filter(|k| k.contains('/'))
-        .filter(|k| !on_disk.iter().any(|c| c == k))
-        .collect();
-    assert!(
-        waiting.is_empty(),
-        "RS_C_SKIPPED corpus cases not on disk (renamed or removed in xx.hocon?): {waiting:?}"
-    );
-    // A case that waits for the §10.3 port is not run (rs_c.rs).
-    let cases: Vec<String> = cases
-        .into_iter()
-        .filter(|c| {
-            let (group, stem) = c.split_once('/').unwrap();
-            let skip = rs_c::skipped(&format!("{group}/{}", fixtures::id(stem)));
-            if skip {
-                eprintln!("KNOWN GAP, NOT RUN {c}: {}", rs_c::RS_C_LIMITS);
-            }
-            !skip
-        })
-        .collect();
     fixtures::run_all("corpus", &cases, |case| {
         // On the test thread itself: the resolver keeps its nesting on the
         // heap (rs#220), so no case needs a larger stack.

@@ -114,7 +114,8 @@
 //! - [`HoconError`] -- unified error returned by parse functions (and by
 //!   `from_str` / `from_file`). Wraps:
 //!   - [`ParseError`] -- syntax errors during lexing or parsing (includes line/column).
-//!   - [`ResolveError`] -- substitution resolution failures, cycle detection.
+//!   - [`ResolveError`] -- substitution resolution failures, cycle detection;
+//!     its `kind` ([`ResolveErrorKind`]) tells a resolution limit apart.
 //!   - `std::io::Error` -- file I/O errors (top-level file read; include file errors appear as [`ResolveError`]).
 //!   - [`NotResolvedError`] -- `Config::resolve_with` given a source that is
 //!     not resolved.
@@ -174,7 +175,9 @@ mod value_factory;
 pub mod serde;
 
 pub use config::{Config, Period};
-pub use error::{ConfigError, HoconError, NotResolvedError, ParseError, ResolveError};
+pub use error::{
+    ConfigError, HoconError, NotResolvedError, ParseError, ResolveError, ResolveErrorKind,
+};
 pub use options::{ParseOptions, ResolveOptions};
 pub use value::{HoconValue, ScalarType, ScalarValue};
 pub use value_factory::empty;

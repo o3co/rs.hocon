@@ -11,6 +11,7 @@
 //!   objects and the merge and join rules (§1.3, §2.1, §5.5, §10.2).
 //! - [`views`]: look-back views (§4); [`memo`]: the memo journal (§5).
 //! - [`resolve`]: walking stacks, lookup, cycles (§3, §6, §7.2, §8.2).
+//! - [`limits`]: the limits after a cycle break (§10.3).
 //! - [`task`]: the resolver's recursion on the heap, so a chain of
 //!   look-backs nests on no thread's stack.
 //! - [`convert`]: translation to and from the public value types, and
@@ -23,6 +24,7 @@ mod convert;
 mod doc;
 mod error;
 mod key;
+mod limits;
 mod memo;
 mod objects;
 mod resolve;
@@ -49,21 +51,26 @@ pub(crate) fn build(ast: AstNode, opts: &InternalResolveOptions) -> Result<Tree,
 }
 
 /// Resolve a tree (phase 2): the root object's fields as public values; under
-/// `allow_unresolved` a value kept unresolved is a placeholder.
+/// `allow_unresolved` a value kept unresolved is a placeholder. `documents`
+/// are the trees `tree` stands for, whose values the limits count (§10.3 V):
+/// `tree` itself, or the receiver and the source of a `resolve_with`.
 pub(crate) fn resolve(
     tree: &Tree,
+    documents: &[&Tree],
     opts: &InternalResolveOptions,
 ) -> Result<IndexMap<String, HoconValue>, HoconError> {
-    let root = resolve_model(tree, opts).map_err(error::Error::into_hocon)?;
+    let root = resolve_model(tree, documents, opts).map_err(error::Error::into_hocon)?;
     Ok(convert::to_hocon_fields(&root))
 }
 
 fn resolve_model(
     tree: &Tree,
+    documents: &[&Tree],
     opts: &InternalResolveOptions,
 ) -> Result<std::rc::Rc<objects::Obj>, error::Error> {
     let r = resolve::Resolver::new(
         convert::load(tree),
+        documents.iter().map(|d| limits::document_values(d)).sum(),
         resolve::Options {
             env: opts.env.clone(),
             use_env: opts.use_system_environment,
@@ -102,7 +109,8 @@ pub(crate) fn kept_for_test(
     tree: &Tree,
     opts: &InternalResolveOptions,
 ) -> Result<(String, i64), HoconError> {
-    let root = resolve_model(tree, opts).map_err(error::Error::into_hocon)?;
+    let root = resolve_model(tree, &[tree], opts).map_err(error::Error::into_hocon)?;
     let v = values::Val::Obj(root);
-    Ok((convert::kept_form_json(&v), convert::written_weight(&v)))
+    let weight = limits::Weigher::new(i64::MAX as u64).weigh(&v);
+    Ok((convert::kept_form_json(&v), weight as i64))
 }

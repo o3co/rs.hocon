@@ -11,7 +11,7 @@ use indexmap::IndexMap;
 
 use crate::value::{HoconValue, Kept, PlaceholderValue};
 
-use super::doc::{ChainGuard, DConcat, DObj, DSlot, DSubst, DVal};
+use super::doc::{DConcat, DObj, DSlot, DSubst, DVal};
 use super::key::path_key;
 use super::objects::Obj;
 use super::values::{Concat, Path, Slot, Subst, Val};
@@ -80,7 +80,7 @@ fn object_at(m: &IndexMap<String, HoconValue>, path: &[String]) -> DObj {
                 HoconValue::Placeholder(p) => kept_stack(&p.kept, &path),
                 _ => None,
             };
-            let slot = slot.unwrap_or_else(|| DSlot::one(from_hocon(v, &path), 0));
+            let slot = slot.unwrap_or_else(|| DSlot::one(from_hocon(v, &path)));
             (k.clone(), slot)
         })
         .collect();
@@ -97,16 +97,13 @@ fn child(path: &[String], k: &str) -> Vec<String> {
 }
 
 /// A kept stack (top first) of the field at `path` as the document's (bottom
-/// first), or None when a document cannot hold it: a merge kept inside another
-/// value, or more self-references on top of each other than [`ChainGuard`]
-/// allows. They are counted again because `path` starts at another root than
-/// the one the values were written under.
+/// first), or None when it holds a merge kept inside another value, which a
+/// document cannot write.
 fn kept_stack(kept: &[Kept], path: &[String]) -> Option<DSlot> {
     let stack: Option<Vec<DVal>> = kept.iter().rev().map(|k| from_kept(k, path)).collect();
-    let stack = stack.filter(|s| !s.is_empty())?;
-    let chain = stack.iter().map(|v| ChainGuard::nests(v, path)).sum();
-    ChainGuard::check(chain, path, (0, 0)).ok()?;
-    Some(DSlot { stack, chain })
+    Some(DSlot {
+        stack: stack.filter(|s| !s.is_empty())?,
+    })
 }
 
 fn from_kept(k: &Kept, path: &[String]) -> Option<DVal> {
@@ -445,51 +442,4 @@ fn json_str(s: &str) -> String {
     }
     out.push('"');
     out
-}
-
-/// The written-out weight of a resolve result (resolution-model §10.3, the
-/// model's `_written_weight`): a scalar 1 + ⌊UTF-8 bytes / 16⌋, a list or an
-/// object 1 + its parts (an object every entry of every field), a kept merge
-/// 1 + its entries, a kept concatenation 1 + its pieces, anything else 1. A
-/// §5.5 result weighs what its base weighs. A part met in several places
-/// counts once per place.
-#[cfg(feature = "test-support")]
-pub(crate) fn written_weight(v: &Val) -> i64 {
-    fn unwrap(v: &Val) -> Val {
-        match v {
-            Val::Obj(o) => {
-                let mut o = o.clone();
-                while let Some(b) = o.substituted_base() {
-                    o = b.clone();
-                }
-                Val::Obj(o)
-            }
-            other => other.clone(),
-        }
-    }
-    let mut total = 0i64;
-    let mut todo = vec![unwrap(v)];
-    while let Some(v) = todo.pop() {
-        total += match &v {
-            Val::Scalar(s) => 1 + (s.value.raw.len() / 16) as i64,
-            _ => 1,
-        };
-        match &v {
-            Val::Lst(l) => todo.extend(l.items.iter().map(unwrap)),
-            Val::Obj(o) => {
-                for s in o.fields().values() {
-                    todo.extend(s.stack.iter().map(unwrap));
-                }
-            }
-            Val::Unresolved(u) => {
-                if let Some(st) = &u.stack {
-                    todo.extend(st.iter().map(unwrap));
-                } else if let Some(ps) = &u.pieces {
-                    todo.extend(ps.iter().map(unwrap));
-                }
-            }
-            _ => {}
-        }
-    }
-    total
 }

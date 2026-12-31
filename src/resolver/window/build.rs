@@ -10,7 +10,7 @@ use crate::resolver::include_loader::{self, Source};
 use crate::resolver::types::InternalResolveOptions;
 
 use super::convert::from_hocon_map;
-use super::doc::{relativize, write, ChainGuard, DConcat, DObj, DSlot, DSubst, DVal};
+use super::doc::{relativize, write, DConcat, DObj, DSlot, DSubst, DVal};
 use super::error::Error;
 
 /// Builds one document's tree. An included file is built on its own, from
@@ -84,14 +84,12 @@ impl<'a> Builder<'a> {
         // §2.2: `a.b.c = v` is `a = {b: {c: v}}`, written with `fallback`.
         let keys = &field.key;
         let mut v = v;
-        let mut chain = ChainGuard::nests(&v, &full);
         for j in (1..keys.len()).rev() {
             let mut o = DObj::default();
-            o.fields.insert(keys[j].clone(), DSlot::one(v, chain));
+            o.fields.insert(keys[j].clone(), DSlot::one(v));
             v = DVal::Obj(o);
-            chain = ChainGuard::nests(&v, &full[..path.len() + j]);
         }
-        write(obj, &keys[0], DSlot::one(v, chain), path, at)?;
+        write(obj, &keys[0], DSlot::one(v));
         Ok(())
     }
 
@@ -148,7 +146,7 @@ impl<'a> Builder<'a> {
                 Source::Properties(fields) => from_hocon_map(&fields),
             };
             for (k, s) in tree.fields {
-                write(&mut included, &k, s, &[], at)?;
+                write(&mut included, &k, s);
             }
         }
         if depth > 0 && !included.is_resolved() {
@@ -161,7 +159,7 @@ impl<'a> Builder<'a> {
         // §2.2 include: each key of the included root, in its order, on top
         // of the including object's stack for that key.
         for (k, s) in included.fields {
-            write(obj, &k, s, path, at)?;
+            write(obj, &k, s);
         }
         Ok(())
     }
@@ -241,7 +239,7 @@ impl<'a> Builder<'a> {
         if pieces.len() == 1 {
             return Ok(pieces.pop().expect("one piece"));
         }
-        let mut joined = consolidate(pieces, path, at)?;
+        let mut joined = consolidate(pieces, at)?;
         if joined.len() == 1 {
             return Ok(joined.pop().expect("one piece"));
         }
@@ -257,7 +255,7 @@ impl<'a> Builder<'a> {
 /// §1.3 at parse time (§1.4): join left to right; a substitution, or an object
 /// that cannot be converted to a list yet (`index_key_undecided`), stays a
 /// piece of its own.
-fn consolidate(pieces: Vec<DVal>, path: &[String], at: (usize, usize)) -> Result<Vec<DVal>, Error> {
+fn consolidate(pieces: Vec<DVal>, at: (usize, usize)) -> Result<Vec<DVal>, Error> {
     let mut out: Vec<DVal> = Vec::with_capacity(pieces.len());
     for p in pieces {
         let flat = match p {
@@ -268,19 +266,14 @@ fn consolidate(pieces: Vec<DVal>, path: &[String], at: (usize, usize)) -> Result
             if out.is_empty() {
                 out.push(q);
             } else {
-                join(&mut out, q, path, at)?;
+                join(&mut out, q, at)?;
             }
         }
     }
     Ok(out)
 }
 
-fn join(
-    out: &mut Vec<DVal>,
-    right: DVal,
-    path: &[String],
-    at: (usize, usize),
-) -> Result<(), Error> {
+fn join(out: &mut Vec<DVal>, right: DVal, at: (usize, usize)) -> Result<(), Error> {
     let mismatch = |l: &DVal, r: &DVal| Error::ConcatType {
         left: l.type_name(),
         right: r.type_name(),
@@ -338,7 +331,7 @@ fn join(
                 *l = r;
             } else {
                 for (k, s) in r.fields {
-                    write(l, &k, s, path, at)?;
+                    write(l, &k, s);
                 }
             }
             Ok(())

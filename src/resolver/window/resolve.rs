@@ -22,10 +22,12 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 
+use crate::depth::MAX_VALUE_DEPTH;
 use crate::value::ScalarValue;
 
 use super::error::Error;
 use super::key::path_key;
+use super::limits::Limits;
 use super::memo::{ConcatKey, Memo, NotFoundKey, RawSubstKey, StackKey};
 use super::objects::{consolidate, fallback, is_whitespace_string, Obj};
 use super::task::Exec;
@@ -99,6 +101,11 @@ struct State {
     /// §5.3 / §11 J7: > 0 while find walks a kept stack again; no full
     /// result answers a restricted request then.
     raw: usize,
+    /// The lists and objects entered on the way from the outermost lookup, or
+    /// from the last [`Resolver::find`], to where the resolve is: the levels
+    /// the value being built will have, unless a merge or a re-entry drops
+    /// some of them.
+    nesting: usize,
     /// Every slot a view was given: a view keys a slot by its identity, so
     /// the slot is kept for the whole resolve and its address never reused.
     keep: Vec<Rc<Slot>>,
@@ -109,12 +116,16 @@ pub(crate) struct Resolver {
     opts: Options,
     exec: Exec,
     st: RefCell<State>,
+    /// §10.3, told where the resolve is.
+    pub(super) limits: RefCell<Limits>,
 }
 
 impl Resolver {
-    pub(crate) fn new(root: Rc<Obj>, opts: Options) -> Rc<Resolver> {
+    /// `values` is §10.3's V: the values of the documents resolved together.
+    pub(crate) fn new(root: Rc<Obj>, values: u64, opts: Options) -> Rc<Resolver> {
         Rc::new(Resolver {
             root,
+            limits: RefCell::new(Limits::new(values)),
             opts,
             exec: Exec::default(),
             st: RefCell::new(State::default()),
@@ -361,6 +372,7 @@ impl Resolver {
                 if restrict.is_some() {
                     return Ok(Some(v)); // §3.4: a list is returned unchanged
                 }
+                self.st.borrow_mut().nesting += 1;
                 let mut items = Vec::with_capacity(l.items.len());
                 for item in &l.items {
                     let r = self
@@ -371,6 +383,7 @@ impl Resolver {
                         items.push(r); // §7.3: a missing item is dropped
                     }
                 }
+                self.st.borrow_mut().nesting -= 1;
                 Ok(Some(Val::lst(items, true)))
             }
             Val::Obj(o) => {
@@ -408,6 +421,7 @@ impl Resolver {
         let Some(rest) = restrict else {
             // §3.6: every key in order; an EMPTY slot is absent (§4.3), a
             // missing value is omitted.
+            self.st.borrow_mut().nesting += 1;
             let fields = o.fields();
             let mut out = indexmap::IndexMap::with_capacity(fields.len());
             for (k, s) in fields.iter() {
@@ -425,6 +439,7 @@ impl Resolver {
                     );
                 }
             }
+            self.st.borrow_mut().nesting -= 1;
             return Ok(Obj::plain(out, o.flag()));
         };
         let k = rest.head().to_string();
@@ -576,6 +591,7 @@ impl Resolver {
         } else {
             // No piece is kept unresolved, and at resolve time every pair of
             // resolved pieces joins or raises (§1.3), so one remains.
+            self.limits.borrow_mut().joined(&pieces, &c)?;
             let mut out = consolidate(pieces, c.line, c.col)?;
             debug_assert_eq!(out.len(), 1);
             out.pop()
@@ -809,10 +825,40 @@ impl Resolver {
                 hops: 0,
             }))); // §6.2 (a)
         }
-        self.st.borrow_mut().active.insert(marker.clone());
+        self.limits.borrow_mut().frame_started(&s)?;
+        // A value that will be too deep is refused on the way down, before
+        // the levels below are built and merged. (A re-entry could still
+        // abandon some of these levels, or an object merged on top hide them:
+        // a chain of lookups through more lists and objects than the limit is
+        // refused too.)
+        let around = {
+            let mut st = self.st.borrow_mut();
+            let around = st.nesting;
+            if st.active.is_empty() {
+                st.nesting = 0; // the document's own levels do not count
+            }
+            st.active.insert(marker.clone());
+            around
+        };
+        if self.st.borrow().nesting > MAX_VALUE_DEPTH {
+            return Err(too_deep(&s).into());
+        }
         let mark = Cell::new(self.st.borrow().memo.mark());
         let body = self.lookup(&s, &view, &restrict, &mark).await;
-        self.st.borrow_mut().active.remove(&marker);
+        if let Ok(Some(r)) = &body {
+            if r.depth() > MAX_VALUE_DEPTH {
+                return Err(too_deep(&s).into());
+            }
+            if restrict.is_none() {
+                self.limits.borrow_mut().looked_up(r, &s)?;
+            }
+        }
+        let outermost = {
+            let mut st = self.st.borrow_mut();
+            st.active.remove(&marker);
+            st.nesting = around; // a re-entry leaves levels open
+            st.active.is_empty()
+        };
         let mut cycle_break = false;
         let r = match body {
             Ok(r) => r,
@@ -841,7 +887,7 @@ impl Resolver {
                         || e.empty
                             .as_ref()
                             .is_some_and(|b| b.owned().contains(&addr(&s)))
-                        || self.st.borrow().active.is_empty();
+                        || outermost;
                     if ends {
                         let closing = e.closing.as_ref().expect("set above");
                         return Err(cycle(closing).into());
@@ -850,10 +896,12 @@ impl Resolver {
                     return Err(Sig::ReEntry(e));
                 }
                 cycle_break = e.marker.is_some();
+                self.limits.borrow_mut().cycle_break(self_reentry);
                 None
             }
             Err(other) => return Err(other),
         };
+        self.limits.borrow_mut().frame_finished(outermost);
         let mut st = self.st.borrow_mut();
         if let Some(k) = raw_key {
             if r.is_some() || cycle_break {
@@ -887,7 +935,9 @@ impl Resolver {
     ) -> R<Res> {
         // §7.2 steps 1–2: the full path, then (only if not found) the path
         // as written in an included file. When both reach an EMPTY, the
-        // full path's is the one §6.3 uses.
+        // full path's is the one §6.3 uses. What find resolves are values of
+        // their own, not a part of the one being built.
+        let nesting = std::mem::take(&mut self.st.borrow_mut().nesting);
         let (mut slot, mut empty) = self.find(s.path.clone(), view, s).await?;
         if slot.is_none() && s.prefix_len > 0 {
             let orig: Path = s.path[s.prefix_len..].to_vec().into();
@@ -897,6 +947,7 @@ impl Resolver {
                 empty = empty2;
             }
         }
+        self.st.borrow_mut().nesting = nesting;
         // §5.4: what find memoized is kept if the leaf's resolution re-enters.
         mark.set(self.st.borrow().memo.mark());
         let Some(slot) = slot else {
@@ -1226,6 +1277,15 @@ fn sub_key(s: &Subst) -> String {
 /// §6.3: a re-entry no member caught; `s` closes the cycle.
 fn cycle(s: &Subst) -> Error {
     Error::Cycle {
+        key: sub_key(s),
+        at: (s.line, s.col),
+    }
+}
+
+/// What `s` stands for nests deeper than a value may (host depth, not one of
+/// the model's limits).
+fn too_deep(s: &Subst) -> Error {
+    Error::ValueTooDeep {
         key: sub_key(s),
         at: (s.line, s.col),
     }

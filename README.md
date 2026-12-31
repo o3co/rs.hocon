@@ -451,7 +451,7 @@ postcard) cannot use the helpers.
 |------|------|
 | `HoconError` | Returned by the parse functions, `from_str` / `from_file` and `Config::resolve`; wraps one of the errors below (`Parse`, `Resolve`, `Io`, `NotResolved`, `Config`) |
 | `ParseError` | Syntax errors during lexing/parsing (includes line and column) |
-| `ResolveError` | Substitution failures, cyclic references, missing required variables |
+| `ResolveError` | Substitution failures, cyclic references, missing required variables; `kind` is `ResolveErrorKind::ResolutionLimit` when optional substitutions in a cycle need more work than the limits allow |
 | `NotResolvedError` | `resolve_with` called on a source config that still has unresolved substitutions |
 | `ConfigError` | Missing keys or type mismatches during value access |
 | `ConfigError` (use `.is_not_resolved()` to detect "value not yet resolved") | Getter called on a path containing an unresolved substitution placeholder (v1.4.0) |
@@ -773,6 +773,9 @@ When parsing untrusted HOCON input, be aware of:
   contains it, so the limit has to come before the overflow rather than after.
   128 is `serde_json`'s limit, which the `jsonc` adapter has always enforced,
   and it holds on the 2 MiB stack a spawned thread gets.
+- **Value nesting depth:** substitutions can nest a value deeper than any
+  document is written (`a1 = [${a0}]`, `a2 = [${a1}]`, …). The value of a
+  substitution is limited to 256 levels, for the same reason.
 - **Mapped path depth:** an environment variable's `__` segments and a
   `.properties` dotted key are limited to 64 segments, matching ts.hocon and
   py.hocon.

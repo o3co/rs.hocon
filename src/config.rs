@@ -226,8 +226,11 @@ impl Config {
         }
 
         let receiver = self.tree_or_values();
-        let merged = crate::resolver::with_fallback_tree(&receiver, &source.tree_or_values());
-        let mut fields = crate::resolver::resolve_tree(&merged, &self.internal_opts(&opts))?;
+        let (mut fields, merged) = crate::resolver::resolve_trees_with(
+            &receiver,
+            &source.tree_or_values(),
+            &self.internal_opts(&opts),
+        )?;
         // Recursive filter using receiver's pre-merge shape.
         let keys = match &self.receiver_keys {
             Some(keys) => keys.clone(),
