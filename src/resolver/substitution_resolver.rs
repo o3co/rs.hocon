@@ -1,4 +1,5 @@
 use crate::error::ResolveError;
+use crate::lexer::Segment;
 use crate::numeric_array::numeric_object_to_array;
 use crate::value::{HoconValue, ScalarValue};
 use indexmap::IndexMap;
@@ -34,6 +35,12 @@ pub(crate) struct SubstitutionResolver<'a> {
     /// than the original path-equality check. Spec amendment deferred to a
     /// follow-up xx.hocon PR (see Phase 6 #3f close-out notes).
     resolving_field_path: Vec<String>,
+    /// The fields whose resolution is waiting for the current one: every
+    /// `resolving_field_path` that [`Self::resolve_at`] set aside, outermost
+    /// first. They are still being assigned, so a reference to one of them, or
+    /// to something inside it, looks back just as it does from the current
+    /// field.
+    waiting_field_paths: Vec<Vec<String>>,
     /// S13a.12 recursion guard: field keys whose prior is currently being
     /// resolved through the prefix-self-ref branch. Saved priors are
     /// prefix-self-ref-free by the fold invariant; re-entry only happens on a
@@ -167,6 +174,102 @@ fn sorted(set: &HashSet<String>) -> Vec<String> {
     v
 }
 
+/// A value, and the object that holds (or held) it.
+type Placed<'r> = (&'r ResObj, &'r ResolverValue);
+
+/// [`lookup_path`], with the object the value was found in.
+fn lookup_placed<'r>(obj: &'r ResObj, segments: &[Segment]) -> Option<Placed<'r>> {
+    let (_, above) = segments.split_last()?;
+    let parent = match above {
+        [] => obj,
+        _ => match lookup_path(obj, above)? {
+            ResolverValue::Obj(parent) => parent,
+            _ => return None,
+        },
+    };
+    lookup_path(obj, segments).map(|v| (parent, v))
+}
+
+/// The values the field at `segments` had before its current one, newest
+/// first, as far as the document tree saved them.
+///
+/// Always read from the root along the field's own path. A nested object the
+/// reference happens to sit in can have a field of the same name, and that
+/// field's history has nothing to do with this one.
+fn previous_values<'r>(
+    root: &'r ResObj,
+    segments: &'r [Segment],
+) -> impl Iterator<Item = Placed<'r>> {
+    let mut saved = SavedValues {
+        segments,
+        pending: vec![(root, 0)],
+    }
+    .peekable();
+    let mut in_ancestors = Vec::new();
+    if saved.peek().is_none() {
+        // The field itself was only assigned once, but an object above it was
+        // saved whole: use the field's value in there. When the field does
+        // have saved values, that copy is one of them or the current value
+        // over again, and reading it would apply `${self} x` twice.
+        collect_in_saved_ancestors(root, segments, &mut in_ancestors);
+    }
+    saved.chain(in_ancestors)
+}
+
+/// The saved previous values of the field itself: in the document tree, then
+/// in the saved copies of the objects above it. Lazy, since those copies hold
+/// saved copies of their own and the first value nearly always settles it.
+struct SavedValues<'r> {
+    segments: &'r [Segment],
+    /// Objects still to look in, the next one last, each with the index of the
+    /// segment to look up there.
+    pending: Vec<(&'r ResObj, usize)>,
+}
+
+impl<'r> Iterator for SavedValues<'r> {
+    type Item = Placed<'r>;
+
+    fn next(&mut self) -> Option<Placed<'r>> {
+        while let Some((obj, i)) = self.pending.pop() {
+            let name = self.segments.get(i)?.text.as_str();
+            let saved = obj.prior_values.get(name);
+            if i + 1 == self.segments.len() {
+                match saved {
+                    Some(v) => return Some((obj, v)),
+                    None => continue,
+                }
+            }
+            for v in [saved, obj.fields.get(name)].into_iter().flatten() {
+                if let ResolverValue::Obj(child) = v {
+                    self.pending.push((child, i + 1));
+                }
+            }
+        }
+        None
+    }
+}
+
+/// The field's value in each saved copy of an object above it, nearest first.
+fn collect_in_saved_ancestors<'r>(
+    obj: &'r ResObj,
+    segments: &[Segment],
+    out: &mut Vec<Placed<'r>>,
+) {
+    let Some((head, tail)) = segments.split_first() else {
+        return;
+    };
+    if tail.is_empty() {
+        return;
+    }
+    let head = head.text.as_str();
+    if let Some(ResolverValue::Obj(child)) = obj.fields.get(head) {
+        collect_in_saved_ancestors(child, tail, out);
+    }
+    if let Some(ResolverValue::Obj(copy)) = obj.prior_values.get(head) {
+        out.extend(lookup_placed(copy, tail));
+    }
+}
+
 /// Longest substitution path (in segments) anywhere in `v`, priors included.
 fn max_subst_len(v: &ResolverValue) -> usize {
     match v {
@@ -202,6 +305,7 @@ impl<'a> SubstitutionResolver<'a> {
             use_system_environment,
             allow_unresolved,
             resolving_field_path: Vec::new(),
+            waiting_field_paths: Vec::new(),
             resolving_prefix_priors: HashSet::new(),
             prior_reentry: HashMap::new(),
             max_subst_len: max_subst_len_obj(root),
@@ -422,6 +526,36 @@ impl<'a> SubstitutionResolver<'a> {
         }
     }
 
+    fn current_field_is(&self, path: &[Segment]) -> bool {
+        let current = &self.resolving_field_path;
+        current.len() == path.len() && current.iter().zip(path).all(|(p, seg)| *p == seg.text)
+    }
+
+    /// Resolve `v` as the value of the field at `path`, whose parent object is
+    /// `parent`, wherever the reference that leads there stands.
+    ///
+    /// The field path and the scope say which field a self-reference inside
+    /// `v` belongs to. Left at the referring field, `${a.b}` inside `a.b` was
+    /// not seen as a self-reference, and its previous value was looked up
+    /// among the fields next to the referring one.
+    fn resolve_at(
+        &mut self,
+        path: &[Segment],
+        parent: &ResObj,
+        v: &ResolverValue,
+    ) -> Result<Option<HoconValue>, ResolveError> {
+        if self.current_field_is(path) {
+            // An earlier value of the current field: nothing new to wait for.
+            return self.resolve_val(v, parent);
+        }
+        let here = path.iter().map(|seg| seg.text.clone()).collect();
+        let referring = std::mem::replace(&mut self.resolving_field_path, here);
+        self.waiting_field_paths.push(referring);
+        let result = self.resolve_val(v, parent);
+        self.resolving_field_path = self.waiting_field_paths.pop().unwrap_or_default();
+        result
+    }
+
     /// Post-cut work and nesting bounds around [`Self::resolve_subst_x`]
     /// (rs.hocon#203 review; no-ops before the first cut).
     fn resolve_subst(
@@ -488,68 +622,86 @@ impl<'a> SubstitutionResolver<'a> {
         // "below" value — its saved prior — never the final tree. Runs
         // before the cache fast path: the cache holds final-tree values.
         {
-            let rfp = &self.resolving_field_path;
-            if !rfp.is_empty() && rfp.len() < s.segments.len() {
-                let rfp_key = string_segments_to_key(rfp.iter().map(String::as_str));
-                if segments_to_key(&s.segments[..rfp.len()]) == rfp_key {
-                    if !self.resolving_prefix_priors.contains(&rfp_key) {
-                        let leaf = rfp.last().expect("rfp non-empty").clone();
-                        if let Some(prior) = scope.prior_values.get(leaf.as_str()) {
-                            // Post-cut work (inline: `rfp` borrows self here).
-                            if self.cuts > 0 {
-                                let units = source_nodes(prior);
-                                if units > self.post_cut_work {
-                                    let key = segments_to_key(&s.segments);
-                                    return Err(ResolveError {
-                                        message: format!(
-                                            "substitution cycle too complex to resolve: {key}"
-                                        ),
-                                        path: key,
-                                        line: s.line,
-                                        col: s.col,
-                                    });
-                                }
-                                self.post_cut_work -= units;
+            // A waiting field counts too, with its saved prior read from its
+            // own parent: `scope` belongs to the current field.
+            let root: &'a ResObj = self.root;
+            let encloses = |path: &Vec<String>| {
+                !path.is_empty()
+                    && path.len() < s.segments.len()
+                    && path.iter().zip(&s.segments).all(|(p, seg)| *p == seg.text)
+            };
+            let enclosing = if encloses(&self.resolving_field_path) {
+                Some((self.resolving_field_path.len(), Some(scope)))
+            } else if self.current_field_is(&s.segments) {
+                None
+            } else {
+                self.waiting_field_paths
+                    .iter()
+                    .rev()
+                    .find(|path| encloses(path))
+                    .map(|path| {
+                        let n = path.len();
+                        (n, lookup_placed(root, &s.segments[..n]).map(|(o, _)| o))
+                    })
+            };
+            if let Some((n, parent)) = enclosing {
+                let (field, inside) = s.segments.split_at(n);
+                let rfp_key = segments_to_key(field);
+                if !self.resolving_prefix_priors.contains(&rfp_key) {
+                    let leaf = field[n - 1].text.as_str();
+                    if let Some((parent, prior)) =
+                        parent.and_then(|o| Some((o, o.prior_values.get(leaf)?)))
+                    {
+                        if self.cuts > 0 {
+                            let units = source_nodes(prior);
+                            if units > self.post_cut_work {
+                                let key = segments_to_key(&s.segments);
+                                return Err(ResolveError {
+                                    message: format!(
+                                        "substitution cycle too complex to resolve: {key}"
+                                    ),
+                                    path: key,
+                                    line: s.line,
+                                    col: s.col,
+                                });
                             }
-                            let prior = prior.clone();
-                            let remainder: Vec<String> = s.segments[rfp.len()..]
-                                .iter()
-                                .map(|seg| seg.text.clone())
-                                .collect();
-                            self.resolving_prefix_priors.insert(rfp_key.clone());
-                            let prior_result = self.resolve_val(&prior, scope);
-                            self.resolving_prefix_priors.remove(&rfp_key);
-                            if let Some(prior_resolved) = prior_result? {
-                                if let Some(nav) =
-                                    Self::navigate_resolved_hocon_impl(&prior_resolved, &remainder)
-                                {
-                                    return Ok(Some(nav));
-                                }
+                            self.post_cut_work -= units;
+                        }
+                        let remainder: Vec<String> =
+                            inside.iter().map(|seg| seg.text.clone()).collect();
+                        self.resolving_prefix_priors.insert(rfp_key.clone());
+                        let prior_result = self.resolve_at(field, parent, prior);
+                        self.resolving_prefix_priors.remove(&rfp_key);
+                        if let Some(prior_resolved) = prior_result? {
+                            if let Some(nav) =
+                                Self::navigate_resolved_hocon_impl(&prior_resolved, &remainder)
+                            {
+                                return Ok(Some(nav));
                             }
                         }
                     }
-                    if s.optional {
-                        return Ok(None);
-                    }
-                    let k = if s.list_suffix {
-                        format!("{}[]", segments_to_key(&s.segments))
-                    } else {
-                        segments_to_key(&s.segments)
-                    };
-                    if self.allow_unresolved {
-                        use crate::value::PlaceholderValue;
-                        return Ok(Some(HoconValue::Placeholder(PlaceholderValue {
-                            path: k,
-                            optional: false,
-                        })));
-                    }
-                    return Err(ResolveError {
-                        message: format!("could not resolve substitution: ${{{k}}}"),
-                        path: k,
-                        line: s.line,
-                        col: s.col,
-                    });
                 }
+                if s.optional {
+                    return Ok(None);
+                }
+                let k = if s.list_suffix {
+                    format!("{}[]", segments_to_key(&s.segments))
+                } else {
+                    segments_to_key(&s.segments)
+                };
+                if self.allow_unresolved {
+                    use crate::value::PlaceholderValue;
+                    return Ok(Some(HoconValue::Placeholder(PlaceholderValue {
+                        path: k,
+                        optional: false,
+                    })));
+                }
+                return Err(ResolveError {
+                    message: format!("could not resolve substitution: ${{{k}}}"),
+                    path: k,
+                    line: s.line,
+                    col: s.col,
+                });
             }
         }
 
@@ -570,34 +722,21 @@ impl<'a> SubstitutionResolver<'a> {
         }
 
         if self.resolving.contains(&key) {
-            // Cycle detected: try prior value for self-referential substitutions
-            let root_seg = s.segments.first().map(|s| s.text.as_str()).unwrap_or("");
-            let prior = scope
-                .prior_values
-                .get(root_seg)
-                .or_else(|| self.root.prior_values.get(root_seg));
-            if let Some(prior) = prior {
-                if self.cuts > 0 {
-                    self.charge_work(s, 2 * source_nodes(prior))?;
-                }
-                let prior = prior.clone();
+            // Cycle detected: look back to the values this key had before, newest
+            // first. The first one that is defined is the answer.
+            let root: &'a ResObj = self.root;
+            let mut resolved_to_nothing = false;
+            for (parent, prior) in previous_values(root, &s.segments) {
+                self.charge_work(s, 2 * source_nodes(prior))?;
                 // xx.hocon#27 cluster 3h sr12: if the prior itself contains a
                 // self-ref to the same key (e.g. `foo.a = ${?foo.a}bar; foo.b
                 // = ${foo.a}` saves Obj({a:Concat[${?foo.a},bar]}) as foo's
                 // prior), resolving it would re-discover the same self-ref
-                // and recurse infinitely. Treat as no-prior — fall through
-                // to the optional/required short-circuit below.
-                let prior_for_check = match s.segments.len() {
-                    1 => Some(prior.clone()),
-                    _ => match prior {
-                        ResolverValue::Obj(ref po) => lookup_path(po, &s.segments[1..]).cloned(),
-                        _ => None,
-                    },
-                };
-                let skip_due_to_self_ref = prior_for_check
-                    .as_ref()
-                    .is_some_and(|p| super::fold_self_ref::contains_subst_by_path(p, &s.segments));
-                let state = (!skip_due_to_self_ref).then(|| PriorReentry {
+                // and recurse infinitely. Treat as no-prior.
+                if super::fold_self_ref::contains_subst_by_path(prior, &s.segments) {
+                    continue;
+                }
+                let state = PriorReentry {
                     resolving: sorted(&self.resolving),
                     prefix_priors: sorted(&self.resolving_prefix_priors),
                     field_path: self
@@ -606,73 +745,57 @@ impl<'a> SubstitutionResolver<'a> {
                         .take(self.max_subst_len)
                         .cloned()
                         .collect(),
-                });
+                };
                 // After a cut, building and comparing snapshots is work too:
                 // with long keys it dominated (rs.hocon#203 review: 120 keys
                 // of 2,000 chars took 20 s). Charge it to the work budget.
-                if let (Some(st), true) = (state.as_ref(), self.cuts > 0) {
-                    let bytes: usize = st
+                if self.cuts > 0 {
+                    let bytes: usize = state
                         .resolving
                         .iter()
-                        .chain(&st.prefix_priors)
-                        .chain(&st.field_path)
+                        .chain(&state.prefix_priors)
+                        .chain(&state.field_path)
                         .map(|k| k.len() + 1)
                         .sum();
                     let depth = self.prior_reentry.get(&key).map_or(0, Vec::len);
                     self.charge_work(s, (depth + 1).saturating_mul(1 + bytes / 16))?;
                 }
-                let unbreakable = state.as_ref().is_some_and(|st| {
-                    self.prior_reentry
-                        .get(&key)
-                        .is_some_and(|outer| outer.contains(st))
-                });
-                if unbreakable {
+                if self
+                    .prior_reentry
+                    .get(&key)
+                    .is_some_and(|outer| outer.contains(&state))
+                {
+                    // Re-entering would repeat an enclosing resolution
+                    // (rs.hocon#199): the cycle cannot be broken.
                     self.cuts += 1;
+                    resolved_to_nothing = false;
+                    break;
                 }
-                if let (Some(state), false) = (state, unbreakable) {
-                    self.prior_reentry
-                        .entry(key.clone())
-                        .or_default()
-                        .push(state);
-                    // Surgical: only remove the current cycling key from the
-                    // swapped-in set; other in-flight resolutions stay guarded.
-                    let mut fresh_resolving = self.resolving.clone();
-                    fresh_resolving.remove(&key);
-                    std::mem::swap(&mut self.resolving, &mut fresh_resolving);
-                    // Resolve the descended value at the substitution's exact
-                    // path (`prior_for_check`), not the whole outer prior.
-                    // For a multi-segment substitution `${a.b.c.d}`, `prior`
-                    // is the entire `a` subtree; resolving it would return the
-                    // whole Object instead of the leaf the substitution
-                    // targets.
-                    //
-                    // `prior_for_check` is `None` in two cases (see its
-                    // construction above): (1) multi-segment and `prior` is not
-                    // an Obj, and (2) multi-segment, `prior` IS an Obj but
-                    // `lookup_path` cannot descend `s.segments[1..]` inside it
-                    // (the descended path is absent). In both the fallback
-                    // resolves the whole `&prior` — the pre-fix whole-subtree
-                    // behaviour. Case (2) is currently dormant:
-                    // `resolve_subst_inner` emits the "self-referential with no
-                    // prior value" error for an absent descended path before
-                    // this cycle branch is reached with such a prior, so the
-                    // fallback is not observed to leak a whole subtree today. It
-                    // is kept as the conservative default rather than asserting
-                    // unreachability via `expect`.
-                    let prior_at_path = prior_for_check.as_ref().unwrap_or(&prior);
-                    let result = self.resolve_val(prior_at_path, scope);
-                    std::mem::swap(&mut self.resolving, &mut fresh_resolving);
-                    if let Some(outer) = self.prior_reentry.get_mut(&key) {
-                        outer.pop();
-                        if outer.is_empty() {
-                            self.prior_reentry.remove(&key);
-                        }
+                self.prior_reentry
+                    .entry(key.clone())
+                    .or_default()
+                    .push(state);
+                // Surgical: only remove the current cycling key from the
+                // swapped-in set; other in-flight resolutions stay guarded.
+                let mut fresh_resolving = self.resolving.clone();
+                fresh_resolving.remove(&key);
+                std::mem::swap(&mut self.resolving, &mut fresh_resolving);
+                let result = self.resolve_at(&s.segments, parent, prior);
+                std::mem::swap(&mut self.resolving, &mut fresh_resolving);
+                if let Some(outer) = self.prior_reentry.get_mut(&key) {
+                    outer.pop();
+                    if outer.is_empty() {
+                        self.prior_reentry.remove(&key);
                     }
-                    return result;
                 }
-                // Fall through to optional/required short-circuit below: the
-                // prior holds a self-ref to this key, or re-entering it would
-                // repeat an enclosing resolution (rs.hocon#199).
+                if let Some(value) = result? {
+                    return Ok(Some(value));
+                }
+                resolved_to_nothing = true;
+            }
+            // Every previous value was an undefined `${?x}`.
+            if resolved_to_nothing {
+                return Ok(None);
             }
             if s.optional {
                 return Ok(None);
@@ -699,13 +822,13 @@ impl<'a> SubstitutionResolver<'a> {
         scope: &ResObj,
         key: &str,
     ) -> Result<Option<HoconValue>, ResolveError> {
-        let found = lookup_path(self.root, &s.segments);
-        if let (Some(f), true) = (found, self.cuts > 0) {
+        let root: &'a ResObj = self.root;
+        let found = lookup_placed(root, &s.segments);
+        if let (Some((_, f)), true) = (found, self.cuts > 0) {
             self.charge_work(s, source_nodes(f))?;
         }
-        let found = found.cloned();
 
-        if let Some(found) = found {
+        if let Some((parent, found)) = found {
             // Self-referential substitution: only use prior value when the substitution
             // path matches the key we found (e.g., b=${b} where fields[b]=Subst(b)).
             //
@@ -741,14 +864,18 @@ impl<'a> SubstitutionResolver<'a> {
                 // an ancestor of the current field. Preserves the original
                 // false-positive guard from Phase 6 #3f because path-equality on
                 // the prefix is still required.
-                let is_owner = self.resolving_field_path.len() >= s.segments.len()
-                    && self
-                        .resolving_field_path
-                        .iter()
-                        .zip(s.segments.iter())
-                        .all(|(p, seg)| p == &seg.text);
+                // The field being assigned is the current one or one waiting
+                // for it.
+                let owns = |path: &Vec<String>| {
+                    path.len() >= s.segments.len()
+                        && path.iter().zip(&s.segments).all(|(p, seg)| *p == seg.text)
+                };
+                let is_owner =
+                    owns(&self.resolving_field_path) || self.waiting_field_paths.iter().any(owns);
                 let is_self_ref =
-                    is_owner && super::fold_self_ref::contains_subst_by_path(&found, &s.segments);
+                    is_owner && super::fold_self_ref::contains_subst_by_path(found, &s.segments);
+                let owns_from_below = owns(&self.resolving_field_path)
+                    && self.resolving_field_path.len() > s.segments.len();
                 if is_self_ref {
                     // xx.hocon#27 round-3 review #124 (Codex P2): for multi-segment
                     // self-refs (`${?o.a}` while resolving `o.a`), prefer the LEAF
@@ -769,17 +896,26 @@ impl<'a> SubstitutionResolver<'a> {
                     // but the live `${?o.a}` Concat must read inner leaf prior
                     // `a="x"` to produce `"xbar"`, not the folded `"xbar"` which
                     // double-folds to `"xbarbar"`.
-                    if s.segments.len() > 1 {
+                    //
+                    // From below the target (`o.a { a = 1, a = 2, h = ${?o.a} }`)
+                    // there is no leaf prior to use: `scope` is the target
+                    // itself, and its `a` is a different field.
+                    if s.segments.len() > 1 && !owns_from_below {
                         let leaf_seg = s.segments.last().map(|seg| seg.text.as_str()).unwrap_or("");
-                        if let Some(leaf_prior) = scope.prior_values.get(leaf_seg).cloned() {
+                        let parent = if self.current_field_is(&s.segments) {
+                            scope
+                        } else {
+                            parent
+                        };
+                        if let Some(leaf_prior) = parent.prior_values.get(leaf_seg) {
                             // sr12 guard: if the leaf prior itself contains a
                             // self-ref to the same key, treat as no-prior to
                             // avoid infinite recursion.
                             if !super::fold_self_ref::contains_subst_by_path(
-                                &leaf_prior,
+                                leaf_prior,
                                 &s.segments,
                             ) {
-                                let result = self.resolve_val(&leaf_prior, scope)?;
+                                let result = self.resolve_at(&s.segments, parent, leaf_prior)?;
                                 if let Some(ref r) = result {
                                     self.cache.insert(key.to_string(), r.clone());
                                 }
@@ -788,11 +924,8 @@ impl<'a> SubstitutionResolver<'a> {
                         }
                     }
                     let root_seg = s.segments.first().map(|s| s.text.as_str()).unwrap_or("");
-                    let prior_root = scope
-                        .prior_values
-                        .get(root_seg)
-                        .or_else(|| self.root.prior_values.get(root_seg))
-                        .cloned();
+                    // `root_seg` names a field of the root, never of `scope`.
+                    let prior_root = self.root.prior_values.get(root_seg).cloned();
                     if let Some(prior_root) = prior_root {
                         // For multi-segment paths (e.g. foo.a), navigate into the prior
                         // root object to find the value at the full path.
@@ -816,7 +949,7 @@ impl<'a> SubstitutionResolver<'a> {
                             // short-circuit below — semantically there is no
                             // "previous resolved value" to look back to.
                             if !super::fold_self_ref::contains_subst_by_path(&prior, &s.segments) {
-                                let result = self.resolve_val(&prior, scope)?;
+                                let result = self.resolve_at(&s.segments, parent, &prior)?;
                                 if let Some(ref r) = result {
                                     self.cache.insert(key.to_string(), r.clone());
                                 }
@@ -847,7 +980,7 @@ impl<'a> SubstitutionResolver<'a> {
                     });
                 }
             }
-            let mut result = self.resolve_val(&found, scope)?;
+            let mut result = self.resolve_at(&s.segments, parent, found)?;
 
             // Delayed merge: if the resolved value is an Object and there is a prior
             // value for the root segment, resolve the prior and deep merge underneath.
@@ -860,10 +993,13 @@ impl<'a> SubstitutionResolver<'a> {
                     let prior = self.root.prior_values.get(root_seg).cloned();
                     if let Some(prior) = prior {
                         if let Some(HoconValue::Object(prior_fields)) =
-                            self.resolve_val(&prior, scope)?
+                            self.resolve_at(&s.segments, root, &prior)?
                         {
                             let merged =
                                 deep_merge_hocon_objects(prior_fields, current_fields.clone());
+                            // Resolving the prior cached its fields under this
+                            // key's own path: put the current ones back.
+                            self.cache_descendants(key, &merged)?;
                             result = Some(merged);
                         }
                     }
@@ -899,8 +1035,8 @@ impl<'a> SubstitutionResolver<'a> {
         // a silent divergence. See Codex review on PR #117 for the reproducer.
         if s.prefix_len > 0 && s.segments.len() > s.prefix_len {
             let original_segments = &s.segments[s.prefix_len..];
-            if let Some(fallback_found) = lookup_path(self.root, original_segments).cloned() {
-                let mut result = self.resolve_val(&fallback_found, scope)?;
+            if let Some((parent, fallback_found)) = lookup_placed(root, original_segments) {
+                let mut result = self.resolve_at(original_segments, parent, fallback_found)?;
 
                 if original_segments.len() == 1 {
                     if let Some(HoconValue::Object(ref current_fields)) = result {
@@ -911,10 +1047,13 @@ impl<'a> SubstitutionResolver<'a> {
                         let prior = self.root.prior_values.get(root_seg).cloned();
                         if let Some(prior) = prior {
                             if let Some(HoconValue::Object(prior_fields)) =
-                                self.resolve_val(&prior, scope)?
+                                self.resolve_at(original_segments, root, &prior)?
                             {
                                 let merged =
                                     deep_merge_hocon_objects(prior_fields, current_fields.clone());
+                                // As above, under the original path.
+                                let original_key = segments_to_key(original_segments);
+                                self.cache_descendants(&original_key, &merged)?;
                                 result = Some(merged);
                             }
                         }

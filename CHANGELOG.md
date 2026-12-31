@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A key that reads a self-referential key declared elsewhere could silently
+  get a wrong value
+  ([#236](https://github.com/o3co/rs.hocon/issues/236)).** `out = ${a.b}`
+  before `a.b = [1]`, `a.b += 2`, `a.b += 3` and `a.c = 0` gave `[3]`; it is
+  now `[1, 2, 3]`, as in Lightbend. When a reference comes back to a key that
+  is being resolved, its value is what that key was before. That previous
+  value is now always the key's own:
+  - A field of the same name next to the reference, or inside the object it
+    points at, is no longer used. `sink { a = "x", a = 0, out = ${a} }` read
+    `sink.a`'s old value when the root `a` refers to itself.
+  - A self-reference is applied once. `out = ${a.b}` could give `"x!!"` for
+    `a.b = "x"`, `a.b = ${a.b}"!"`.
+  - An undefined `${?x}` falls through to the value below it, instead of
+    dropping the key that reads it.
+  - A key with no previous value no longer yields the whole previous object
+    around it.
+  - Some valid configs of this shape failed with `circular substitution`, or
+    with a type mismatch in a concatenation. They load now.
+
+  The self-referential key itself read correctly in these cases. A few configs
+  Lightbend rejects also load where they failed before: a required `${x}` whose
+  target ends up undefined is still dropped silently
+  ([xx.hocon#123](https://github.com/o3co/xx.hocon/issues/123)).
+
 ## [1.14.4] - 2026-11-30
 
 **Patch.** A stray `}` at the top level of a document without root braces is
