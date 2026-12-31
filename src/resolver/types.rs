@@ -3,6 +3,7 @@ use crate::value::HoconValue;
 use indexmap::IndexMap;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 // ---- Include cycle detection key ----
 
@@ -127,6 +128,19 @@ pub struct SubstPlaceholder {
     pub prefix_len: usize,
 }
 
+impl ResolverValue {
+    /// See [`ResObj::is_plain`].
+    pub fn is_plain(&self) -> bool {
+        match self {
+            ResolverValue::Resolved(_) => true,
+            ResolverValue::Obj(o) => o.is_plain(),
+            ResolverValue::Subst(_)
+            | ResolverValue::Concat(_)
+            | ResolverValue::UnresolvedArray(_) => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ConcatPlaceholder {
     pub nodes: Vec<ResolverValue>,
@@ -141,7 +155,10 @@ pub struct ConcatPlaceholder {
 #[derive(Debug, Clone, Default)]
 pub struct ResObj {
     pub fields: IndexMap<String, ResolverValue>,
-    pub prior_values: IndexMap<String, ResolverValue>,
+    /// Each key's previous value. Shared, not copied: a saved object holds the
+    /// saved values of its own keys, so copying them doubled the tree with
+    /// every level of nesting.
+    pub prior_values: IndexMap<String, Arc<ResolverValue>>,
     /// Keys whose net value in THIS object was established by an explicit
     /// non-self-referential assignment (`k = [...]`), i.e. a reset rather than
     /// a `+=`/self-ref append. Used by `deep_merge_res_obj_into` to decide
@@ -154,5 +171,14 @@ pub struct ResObj {
 impl ResObj {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether the object, saved previous values included, holds no
+    /// substitution or concatenation. Merging one such object over another
+    /// needs no saved copy of the lower one: every key of it is in the result,
+    /// none can end up undefined, and nothing in either looks back.
+    pub fn is_plain(&self) -> bool {
+        self.fields.values().all(ResolverValue::is_plain)
+            && self.prior_values.values().all(|v| v.is_plain())
     }
 }

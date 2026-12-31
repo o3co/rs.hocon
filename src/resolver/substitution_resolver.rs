@@ -4,6 +4,7 @@ use crate::numeric_array::numeric_object_to_array;
 use crate::value::{HoconValue, ScalarValue};
 use indexmap::IndexMap;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use super::types::{ResObj, ResolverValue, SubstPlaceholder};
 use super::utils::{
@@ -65,6 +66,12 @@ pub(crate) struct SubstitutionResolver<'a> {
     cuts: usize,
     /// Work left after the first cut (see [`POST_CUT_WORK`]).
     post_cut_work: usize,
+    /// Fields of saved previous values still allowed to be resolved (see
+    /// [`SAVED_FIELDS_CAP`]), and whether one is being resolved now.
+    saved_fields_left: usize,
+    in_saved_value: bool,
+    /// Substitutions and saved values resolved so far.
+    lookups: usize,
     /// Current `resolve_subst` nesting depth (see [`POST_CUT_DEPTH`]).
     subst_depth: usize,
 }
@@ -80,6 +87,13 @@ const POST_CUT_WORK: usize = 5_000_000;
 /// still grows roughly ×2 per key in a dense cycle (10 keys each referencing
 /// all 10, written twice, overflowed the stack).
 const POST_CUT_DEPTH: usize = 1_000;
+/// Fields that resolving saved previous values may visit in one document. An
+/// object merged over another one that holds a substitution keeps the lower one
+/// as a saved value, which holds saved values of its own, so the ways to reach
+/// them can double with every level of nesting. A field counts once more for
+/// every 16 levels it is deep. No document that loaded in a reasonable time
+/// comes near it.
+const SAVED_FIELDS_CAP: usize = 5_000_000;
 /// Upper bound on the value budget: `VALUE_NODES_PER_SOURCE_NODE × n` alone
 /// let a padded or prior-heavy document reach gigabytes after a cut.
 const VALUE_BUDGET_CAP: usize = 2_000_000;
@@ -113,24 +127,35 @@ fn value_nodes(v: &HoconValue) -> usize {
     }
 }
 
-/// Nodes in the unresolved document, saved priors included.
-fn source_nodes(v: &ResolverValue) -> usize {
-    match v {
-        ResolverValue::Resolved(h) => value_nodes(h),
-        ResolverValue::Subst(_) => 1,
-        ResolverValue::Concat(c) => 1 + c.nodes.iter().map(source_nodes).sum::<usize>(),
-        ResolverValue::UnresolvedArray(e) => 1 + e.iter().map(source_nodes).sum::<usize>(),
-        ResolverValue::Obj(o) => source_nodes_obj(o),
+/// Nodes in the unresolved document, saved priors included, counted up to
+/// about `limit`: priors are shared, so there can be far more ways to reach
+/// one than there are nodes.
+fn source_nodes_up_to(roots: Vec<&ResolverValue>, limit: usize) -> usize {
+    let mut n = 0;
+    let mut pending = roots;
+    while let Some(v) = pending.pop() {
+        n += 1;
+        if n > limit {
+            break;
+        }
+        match v {
+            ResolverValue::Resolved(h) => n += value_nodes(h) - 1,
+            ResolverValue::Subst(_) => {}
+            ResolverValue::Concat(c) => pending.extend(&c.nodes),
+            ResolverValue::UnresolvedArray(e) => pending.extend(e),
+            ResolverValue::Obj(o) => {
+                pending.extend(o.fields.values());
+                pending.extend(o.prior_values.values().map(|p| &**p));
+            }
+        }
     }
+    n
 }
 
-fn source_nodes_obj(o: &ResObj) -> usize {
-    1 + o
-        .fields
-        .values()
-        .chain(o.prior_values.values())
-        .map(source_nodes)
-        .sum::<usize>()
+/// [`source_nodes_up_to`] with the only limit the post-cut work needs: one
+/// past it is refused whatever the exact count.
+fn source_nodes(v: &ResolverValue) -> usize {
+    source_nodes_up_to(vec![v], POST_CUT_WORK)
 }
 
 /// The resolver state when a key's saved prior started resolving in the
@@ -203,6 +228,7 @@ fn previous_values<'r>(
     let mut saved = SavedValues {
         segments,
         pending: vec![(root, 0)],
+        seen: HashSet::new(),
     }
     .peekable();
     let mut in_ancestors = Vec::new();
@@ -224,6 +250,8 @@ struct SavedValues<'r> {
     /// Objects still to look in, the next one last, each with the index of the
     /// segment to look up there.
     pending: Vec<(&'r ResObj, usize)>,
+    /// Shared saved objects already looked in.
+    seen: HashSet<*const ResObj>,
 }
 
 impl<'r> Iterator for SavedValues<'r> {
@@ -232,7 +260,7 @@ impl<'r> Iterator for SavedValues<'r> {
     fn next(&mut self) -> Option<Placed<'r>> {
         while let Some((obj, i)) = self.pending.pop() {
             let name = self.segments.get(i)?.text.as_str();
-            let saved = obj.prior_values.get(name);
+            let saved = obj.prior_values.get(name).map(|p| &**p);
             if i + 1 == self.segments.len() {
                 match saved {
                     Some(v) => return Some((obj, v)),
@@ -241,7 +269,9 @@ impl<'r> Iterator for SavedValues<'r> {
             }
             for v in [saved, obj.fields.get(name)].into_iter().flatten() {
                 if let ResolverValue::Obj(child) = v {
-                    self.pending.push((child, i + 1));
+                    if self.seen.insert(child) {
+                        self.pending.push((child, i + 1));
+                    }
                 }
             }
         }
@@ -265,29 +295,37 @@ fn collect_in_saved_ancestors<'r>(
     if let Some(ResolverValue::Obj(child)) = obj.fields.get(head) {
         collect_in_saved_ancestors(child, tail, out);
     }
-    if let Some(ResolverValue::Obj(copy)) = obj.prior_values.get(head) {
+    if let Some(ResolverValue::Obj(copy)) = obj.prior_values.get(head).map(|p| &**p) {
         out.extend(lookup_placed(copy, tail));
     }
 }
 
-/// Longest substitution path (in segments) anywhere in `v`, priors included.
-fn max_subst_len(v: &ResolverValue) -> usize {
-    match v {
-        ResolverValue::Subst(sp) => sp.segments.len(),
-        ResolverValue::Concat(c) => c.nodes.iter().map(max_subst_len).max().unwrap_or(0),
-        ResolverValue::UnresolvedArray(elems) => elems.iter().map(max_subst_len).max().unwrap_or(0),
-        ResolverValue::Obj(o) => max_subst_len_obj(o),
-        ResolverValue::Resolved(_) => 0,
+/// Longest substitution path (in segments) anywhere in the document, priors
+/// included. Each shared prior is visited once.
+fn max_subst_len(root: &ResObj) -> usize {
+    let mut longest = 0;
+    let mut seen: HashSet<*const ResolverValue> = HashSet::new();
+    let mut objects = vec![root];
+    let mut values: Vec<&ResolverValue> = Vec::new();
+    while let Some(o) = objects.pop() {
+        values.extend(o.fields.values());
+        values.extend(
+            o.prior_values
+                .values()
+                .filter(|p| seen.insert(Arc::as_ptr(p)))
+                .map(|p| &**p),
+        );
+        while let Some(v) = values.pop() {
+            match v {
+                ResolverValue::Subst(sp) => longest = longest.max(sp.segments.len()),
+                ResolverValue::Concat(c) => values.extend(&c.nodes),
+                ResolverValue::UnresolvedArray(elems) => values.extend(elems),
+                ResolverValue::Obj(o) => objects.push(o),
+                ResolverValue::Resolved(_) => {}
+            }
+        }
     }
-}
-
-fn max_subst_len_obj(o: &ResObj) -> usize {
-    o.fields
-        .values()
-        .chain(o.prior_values.values())
-        .map(max_subst_len)
-        .max()
-        .unwrap_or(0)
+    longest
 }
 
 impl<'a> SubstitutionResolver<'a> {
@@ -308,12 +346,21 @@ impl<'a> SubstitutionResolver<'a> {
             waiting_field_paths: Vec::new(),
             resolving_prefix_priors: HashSet::new(),
             prior_reentry: HashMap::new(),
-            max_subst_len: max_subst_len_obj(root),
-            value_budget: source_nodes_obj(root)
-                .saturating_mul(VALUE_NODES_PER_SOURCE_NODE)
-                .min(VALUE_BUDGET_CAP),
+            max_subst_len: max_subst_len(root),
+            value_budget: (1 + source_nodes_up_to(
+                root.fields
+                    .values()
+                    .chain(root.prior_values.values().map(|p| &**p))
+                    .collect(),
+                VALUE_BUDGET_CAP / VALUE_NODES_PER_SOURCE_NODE,
+            ))
+            .saturating_mul(VALUE_NODES_PER_SOURCE_NODE)
+            .min(VALUE_BUDGET_CAP),
             cuts: 0,
             post_cut_work: POST_CUT_WORK,
+            saved_fields_left: SAVED_FIELDS_CAP,
+            in_saved_value: false,
+            lookups: 0,
             subst_depth: 0,
         }
     }
@@ -330,6 +377,11 @@ impl<'a> SubstitutionResolver<'a> {
     fn resolve_res_obj(&mut self, obj: &ResObj) -> Result<HoconValue, ResolveError> {
         let mut result = IndexMap::new();
         for (key, val) in &obj.fields {
+            if self.in_saved_value {
+                self.count_saved_field()?;
+            }
+            let lookups_before = self.lookups;
+            let mut merged_with_prior = false;
             self.resolving_field_path.push(key.clone());
             // Use the same escaping as segments_to_key / string_segments_to_key so
             // that a quoted key like `"a.b"` produces cache key `"a.b"` (quoted),
@@ -354,9 +406,8 @@ impl<'a> SubstitutionResolver<'a> {
                     // Delayed merge: if both current and prior resolve to objects, deep merge
                     let final_value = if let HoconValue::Object(ref current_fields) = resolved {
                         if let Some(prior) = obj.prior_values.get(key) {
-                            self.resolving_field_path.push(key.clone());
-                            let prior_result = self.resolve_val(prior, obj);
-                            self.resolving_field_path.pop();
+                            merged_with_prior = true;
+                            let prior_result = self.resolve_saved(key, prior, obj);
                             if let Some(HoconValue::Object(prior_fields)) = prior_result? {
                                 deep_merge_hocon_objects(prior_fields, current_fields.clone())
                             } else {
@@ -383,15 +434,23 @@ impl<'a> SubstitutionResolver<'a> {
                     self.charge_value_budget(&full_cache_key, &final_value)?;
                     self.cache
                         .insert(full_cache_key.clone(), final_value.clone());
-                    self.cache_descendants(&full_cache_key, &final_value)?;
+                    // Resolving a nested object already cached its fields. Only
+                    // a lookup since then, or a merge, can have changed them.
+                    // In a saved value they are out of date anyway: whoever
+                    // resolves it caches the current ones afterwards.
+                    let still_cached = matches!(val, ResolverValue::Obj(_))
+                        && self.cuts == 0
+                        && (self.in_saved_value
+                            || (!merged_with_prior && self.lookups == lookups_before));
+                    if !still_cached {
+                        self.cache_descendants(&full_cache_key, &final_value)?;
+                    }
                     result.insert(key.clone(), final_value);
                 }
                 None => {
                     // Unresolved optional: fall back to prior value
                     if let Some(prior) = obj.prior_values.get(key) {
-                        self.resolving_field_path.push(key.clone());
-                        let prior_result = self.resolve_val(prior, obj);
-                        self.resolving_field_path.pop();
+                        let prior_result = self.resolve_saved(key, prior, obj);
                         if let Some(prior_resolved) = prior_result? {
                             self.charge_value_budget(&full_cache_key, &prior_resolved)?;
                             self.cache
@@ -526,6 +585,41 @@ impl<'a> SubstitutionResolver<'a> {
         }
     }
 
+    /// Resolve the saved previous value of `parent`'s field `key`.
+    fn resolve_saved(
+        &mut self,
+        key: &str,
+        prior: &ResolverValue,
+        parent: &ResObj,
+    ) -> Result<Option<HoconValue>, ResolveError> {
+        self.lookups += 1;
+        let outer = std::mem::replace(&mut self.in_saved_value, true);
+        self.resolving_field_path.push(key.to_string());
+        let result = self.resolve_val(prior, parent);
+        self.resolving_field_path.pop();
+        self.in_saved_value = outer;
+        result
+    }
+
+    fn count_saved_field(&mut self) -> Result<(), ResolveError> {
+        // Every field builds its full key, so a deep one costs more.
+        let units = 1 + self.resolving_field_path.len() / 16;
+        if self.saved_fields_left < units {
+            let path = string_segments_to_key(self.resolving_field_path.iter().map(String::as_str));
+            return Err(ResolveError {
+                message: format!(
+                    "too many overridden values to resolve: objects nested under {path} are \
+                     merged over each other too many times"
+                ),
+                path,
+                line: 0,
+                col: 0,
+            });
+        }
+        self.saved_fields_left -= units;
+        Ok(())
+    }
+
     fn current_field_is(&self, path: &[Segment]) -> bool {
         let current = &self.resolving_field_path;
         current.len() == path.len() && current.iter().zip(path).all(|(p, seg)| *p == seg.text)
@@ -575,6 +669,7 @@ impl<'a> SubstitutionResolver<'a> {
             });
         }
         self.charge_work(s, 1)?;
+        self.lookups += 1;
         self.subst_depth += 1;
         let r = self.resolve_subst_x(s, scope);
         self.subst_depth -= 1;
@@ -925,13 +1020,13 @@ impl<'a> SubstitutionResolver<'a> {
                     }
                     let root_seg = s.segments.first().map(|s| s.text.as_str()).unwrap_or("");
                     // `root_seg` names a field of the root, never of `scope`.
-                    let prior_root = self.root.prior_values.get(root_seg).cloned();
+                    let prior_root = root.prior_values.get(root_seg).map(|p| &**p);
                     if let Some(prior_root) = prior_root {
                         // For multi-segment paths (e.g. foo.a), navigate into the prior
                         // root object to find the value at the full path.
                         let prior = if s.segments.len() > 1 {
-                            if let ResolverValue::Obj(ref prior_obj) = prior_root {
-                                lookup_path(prior_obj, &s.segments[1..]).cloned()
+                            if let ResolverValue::Obj(prior_obj) = prior_root {
+                                lookup_path(prior_obj, &s.segments[1..])
                             } else {
                                 None
                             }
@@ -948,8 +1043,8 @@ impl<'a> SubstitutionResolver<'a> {
                             // and fall through to the optional/required
                             // short-circuit below — semantically there is no
                             // "previous resolved value" to look back to.
-                            if !super::fold_self_ref::contains_subst_by_path(&prior, &s.segments) {
-                                let result = self.resolve_at(&s.segments, parent, &prior)?;
+                            if !super::fold_self_ref::contains_subst_by_path(prior, &s.segments) {
+                                let result = self.resolve_at(&s.segments, parent, prior)?;
                                 if let Some(ref r) = result {
                                     self.cache.insert(key.to_string(), r.clone());
                                 }

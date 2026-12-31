@@ -1,6 +1,8 @@
+use std::sync::Arc;
+
 use crate::error::ResolveError;
 use crate::lexer::Segment;
-use crate::parser::{AstField, AstNode};
+use crate::parser::{AstField, AstNode, Pos};
 use crate::value::{HoconValue, ScalarValue};
 
 use super::fold_self_ref::{
@@ -172,7 +174,6 @@ impl<'a> StructureBuilder<'a> {
         }
 
         // Normal assignment
-        let existing = obj.fields.get(&head).cloned();
         let mut child_prefix = path_prefix.to_vec();
         child_prefix.push(head.clone());
         let full_key = string_segments_to_key(child_prefix.iter().map(String::as_str));
@@ -190,77 +191,7 @@ impl<'a> StructureBuilder<'a> {
             obj.reset_keys.insert(head.clone());
         }
 
-        // #118 + #120: save existing with fold-or-skip (chain-class fix).
-        //
-        // xx.hocon#27 cluster 3h sr13: save the previous value before any
-        // nested fold. If this stores a post-fold object, the next overwrite
-        // can fold that already-expanded value again (`xbarbar`).
-        if let Some(ref ex) = existing {
-            let old_prior = obj.prior_values.get(&head).cloned();
-            let prior_source;
-            // xx.hocon#27 review #124 Issue 3 (cross-impl with ts.hocon Codex P1 + Claude #1):
-            // fold nested self-refs in `existing` when `existing` is an Obj and either:
-            //   (a) `new_val` is NOT an Obj (e.g. `o = ${?o}` overwriting `{a:Concat[...]}`)
-            //       — prior must capture pre-overwrite state with sub-fields resolved so
-            //       `${?o}` at resolve time returns `{a:"xbar"}` not `{a:"bar"}`; or
-            //   (b) `new_val` IS an Obj whose keys are a subset of `existing`'s keys
-            //       (same-key Obj-Obj overwrite, e.g. `o = {a=1, prev=${?o}}` after
-            //       `o.a = "xbar"`) — same sub-field resolution requirement applies.
-            //
-            // Do NOT fold for the sr13 case: Obj-Obj adding new keys.  When `new_val`
-            // has keys not in `existing`, the leaf-prior fallback in resolve_subst_inner
-            // handles sub-field resolution; folding here would double-fold on the 3rd
-            // write producing the "xbarbar" regression.
-            let should_fold_nested = match (ex, &new_val) {
-                (ResolverValue::Obj(_), ResolverValue::Obj(new_obj)) => {
-                    if let ResolverValue::Obj(existing_obj) = ex {
-                        // Fold only when new keys are a subset of existing keys (same-key
-                        // or strict-subset Obj-Obj).  Adding new keys → skip (sr13 guard).
-                        new_obj
-                            .fields
-                            .keys()
-                            .all(|k| existing_obj.fields.contains_key(k))
-                    } else {
-                        false
-                    }
-                }
-                (ResolverValue::Obj(_), _) => true, // Obj overwritten by non-Obj
-                _ => false,
-            };
-            let prior_input = if should_fold_nested {
-                prior_source = fold_nested_self_refs(ex, &child_prefix);
-                &prior_source
-            } else {
-                ex
-            };
-            check_fold_depth(
-                prior_input,
-                &full_key,
-                old_prior.as_ref(),
-                field.pos.line,
-                field.pos.col,
-            )?;
-            if let Some(prior) = fold_or_skip_prior(prior_input, &full_key, old_prior.as_ref()) {
-                obj.prior_values.insert(head.clone(), prior);
-            }
-        }
-
-        // Deep merge if both are ResObj
-        if let (Some(ResolverValue::Obj(_)), ResolverValue::Obj(new_obj)) = (&existing, &new_val) {
-            if let Some(ResolverValue::Obj(existing_obj)) = obj.fields.get_mut(&head) {
-                merge_at(
-                    existing_obj,
-                    new_obj.clone(),
-                    &child_prefix,
-                    field.pos.line,
-                    field.pos.col,
-                )?;
-                return Ok(());
-            }
-        }
-
-        obj.fields.insert(head, new_val);
-        Ok(())
+        store_field(obj, head, new_val, &child_prefix, &full_key, &field.pos)
     }
 
     fn ast_to_resolver_value(
@@ -342,6 +273,100 @@ impl<'a> StructureBuilder<'a> {
             ))),
         }
     }
+}
+
+/// Assign `new_val` to `obj`'s field `head`, saving the value it replaces when
+/// a later look-back may need it. Kept out of [`StructureBuilder::apply_field`],
+/// which recurses once per level of nesting and needs a small stack frame.
+#[inline(never)]
+fn store_field(
+    obj: &mut ResObj,
+    head: String,
+    new_val: ResolverValue,
+    child_prefix: &[String],
+    full_key: &str,
+    pos: &Pos,
+) -> Result<(), ResolveError> {
+    // A plain object over a plain object: nothing to save (see
+    // `ResObj::is_plain`), so merge in place without copying either.
+    let new_val = match (obj.fields.get_mut(&head), new_val) {
+        (Some(ResolverValue::Obj(below)), ResolverValue::Obj(new_obj))
+            if below.is_plain() && new_obj.is_plain() =>
+        {
+            // An older saved value is out of date now.
+            obj.prior_values.shift_remove(&head);
+            return merge_at(below, new_obj, child_prefix, pos.line, pos.col);
+        }
+        (_, new_val) => new_val,
+    };
+    let existing = obj.fields.get(&head).cloned();
+
+    // #118 + #120: save existing with fold-or-skip (chain-class fix).
+    //
+    // xx.hocon#27 cluster 3h sr13: save the previous value before any
+    // nested fold. If this stores a post-fold object, the next overwrite
+    // can fold that already-expanded value again (`xbarbar`).
+    if let Some(ref ex) = existing {
+        let old_prior = obj.prior_values.get(&head).cloned();
+        let old_prior = old_prior.as_deref();
+        let prior_source;
+        // xx.hocon#27 review #124 Issue 3 (cross-impl with ts.hocon Codex P1 + Claude #1):
+        // fold nested self-refs in `existing` when `existing` is an Obj and either:
+        //   (a) `new_val` is NOT an Obj (e.g. `o = ${?o}` overwriting `{a:Concat[...]}`)
+        //       — prior must capture pre-overwrite state with sub-fields resolved so
+        //       `${?o}` at resolve time returns `{a:"xbar"}` not `{a:"bar"}`; or
+        //   (b) `new_val` IS an Obj whose keys are a subset of `existing`'s keys
+        //       (same-key Obj-Obj overwrite, e.g. `o = {a=1, prev=${?o}}` after
+        //       `o.a = "xbar"`) — same sub-field resolution requirement applies.
+        //
+        // Do NOT fold for the sr13 case: Obj-Obj adding new keys.  When `new_val`
+        // has keys not in `existing`, the leaf-prior fallback in resolve_subst_inner
+        // handles sub-field resolution; folding here would double-fold on the 3rd
+        // write producing the "xbarbar" regression.
+        let should_fold_nested = match (ex, &new_val) {
+            (ResolverValue::Obj(_), ResolverValue::Obj(new_obj)) => {
+                if let ResolverValue::Obj(existing_obj) = ex {
+                    // Fold only when new keys are a subset of existing keys (same-key
+                    // or strict-subset Obj-Obj).  Adding new keys → skip (sr13 guard).
+                    new_obj
+                        .fields
+                        .keys()
+                        .all(|k| existing_obj.fields.contains_key(k))
+                } else {
+                    false
+                }
+            }
+            (ResolverValue::Obj(_), _) => true, // Obj overwritten by non-Obj
+            _ => false,
+        };
+        let prior_input = if should_fold_nested {
+            prior_source = fold_nested_self_refs(ex, child_prefix);
+            &prior_source
+        } else {
+            ex
+        };
+        check_fold_depth(prior_input, full_key, old_prior, pos.line, pos.col)?;
+        if let Some(prior) = fold_or_skip_prior(prior_input, full_key, old_prior) {
+            obj.prior_values.insert(head.clone(), Arc::new(prior));
+        }
+    }
+
+    // Deep merge if both are ResObj
+    if let (Some(ResolverValue::Obj(_)), ResolverValue::Obj(new_obj)) = (&existing, &new_val) {
+        if let Some(ResolverValue::Obj(existing_obj)) = obj.fields.get_mut(&head) {
+            merge_at(
+                existing_obj,
+                new_obj.clone(),
+                child_prefix,
+                pos.line,
+                pos.col,
+            )?;
+            return Ok(());
+        }
+    }
+
+    obj.fields.insert(head, new_val);
+    Ok(())
 }
 
 /// `deep_merge_res_obj_into`, with the position of the include or assignment

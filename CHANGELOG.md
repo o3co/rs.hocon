@@ -33,6 +33,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   target ends up undefined is still dropped silently
   ([xx.hocon#123](https://github.com/o3co/xx.hocon/issues/123)).
 
+- **Nested objects merged over each other could take time and memory that
+  doubled with every level of nesting.** Each merge kept a full copy of the
+  lower object, with the copies already inside it. A file of 20 lines such as
+  `a.b.….k1 = 1`, 20 levels deep, used gigabytes. Previous values are now
+  shared, and objects without substitutions keep none, so such files load at
+  once. Where the objects do hold substitutions the previous values are still
+  needed; a document that needs more than about five million of them now fails
+  with `too many overridden values to resolve` instead of running on. At ten
+  levels of nesting, 60 such lines load as before.
+- **An overridden value could still be read after the key was set again.** For
+  example `out = ${?p.q.r}` still read `p.q.r = 1` after `p.q = v` replaced
+  the object around it.
+
 ## [1.14.4] - 2026-11-30
 
 **Patch.** A stray `}` at the top level of a document without root braces is

@@ -1,6 +1,8 @@
 use crate::lexer::Segment;
 use crate::value::HoconValue;
 use indexmap::IndexMap;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::fold_self_ref::{check_fold_depth, check_known_absent_fold_depth};
 use super::types::{ResObj, ResolverValue};
@@ -99,10 +101,26 @@ pub(crate) fn deep_merge_res_obj_into(
 ) -> Result<(), ResolveError> {
     let ResObj {
         fields: src_fields,
-        prior_values: src_priors,
+        prior_values: mut src_priors,
         reset_keys: src_reset_keys,
     } = src;
     for (k, src_val) in src_fields {
+        // Plain over plain: merge in place, nothing to save (see
+        // `ResObj::is_plain`).
+        let src_val = match (dst.fields.get_mut(&k), src_val) {
+            (Some(ResolverValue::Obj(below)), ResolverValue::Obj(new_obj))
+                if below.is_plain() && new_obj.is_plain() =>
+            {
+                // Older saved values are out of date now.
+                dst.prior_values.shift_remove(&k);
+                src_priors.shift_remove(&k);
+                let mut child_prefix = path_prefix.to_vec();
+                child_prefix.push(k);
+                deep_merge_res_obj_into(below, new_obj, &child_prefix)?;
+                continue;
+            }
+            (_, src_val) => src_val,
+        };
         let dst_is_obj = dst.fields.get(&k).and_then(as_res_obj);
         let src_obj = as_res_obj(&src_val);
 
@@ -126,11 +144,11 @@ pub(crate) fn deep_merge_res_obj_into(
             // lookback target — resolve_subst hits the "no prior" error.
             if let Some(old) = dst.fields.get(&k) {
                 let prior_existing = dst.prior_values.get(&k).cloned();
-                check_fold_depth(old, &full_key, prior_existing.as_ref(), 0, 0)?;
+                check_fold_depth(old, &full_key, prior_existing.as_deref(), 0, 0)?;
                 if let Some(prior) = super::fold_self_ref::fold_or_skip_prior(
                     old,
                     &full_key,
-                    prior_existing.as_ref(),
+                    prior_existing.as_deref(),
                 ) {
                     // fold_or_skip_prior only matches Subst nodes whose path
                     // equals `full_key` (the outer key). It does not detect
@@ -156,7 +174,8 @@ pub(crate) fn deep_merge_res_obj_into(
                     // holds for free, so the unconditional fold is safe.
                     let prior_self_ref_free =
                         super::fold_self_ref::fold_nested_self_refs(&prior, &child_prefix);
-                    dst.prior_values.insert(k.clone(), prior_self_ref_free);
+                    dst.prior_values
+                        .insert(k.clone(), Arc::new(prior_self_ref_free));
                 }
             }
             deep_merge_res_obj_into(&mut dst_obj, src_obj, &child_prefix)?;
@@ -182,11 +201,11 @@ pub(crate) fn deep_merge_res_obj_into(
             } else {
                 let dst_old = dst.fields.get(&k).cloned().unwrap();
                 let dst_prior = dst.prior_values.get(&k).cloned();
-                check_fold_depth(&dst_old, &full_key, dst_prior.as_ref(), 0, 0)?;
+                check_fold_depth(&dst_old, &full_key, dst_prior.as_deref(), 0, 0)?;
                 if let Some(dst_folded) = super::fold_self_ref::fold_or_skip_prior(
                     &dst_old,
                     &full_key,
-                    dst_prior.as_ref(),
+                    dst_prior.as_deref(),
                 ) {
                     let prior = match src_priors.get(&k) {
                         Some(src_prior) => {
@@ -199,7 +218,7 @@ pub(crate) fn deep_merge_res_obj_into(
                         }
                         None => dst_folded,
                     };
-                    dst.prior_values.insert(k.clone(), prior);
+                    dst.prior_values.insert(k.clone(), Arc::new(prior));
                 }
                 // dst_folded == None only when dst's value is a *required*
                 // self-ref with no prior — unreachable through `+=` (which
@@ -230,7 +249,11 @@ pub(crate) fn deep_merge_res_obj_into(
 /// Relativize all substitution paths in a ResolverValue tree by prepending the given prefix.
 /// Called when including a file into a nested scope so `${y}` becomes `${prefix.y}`.
 /// Prefix strings are wrapped into `Segment` values using the substitution's own line/col.
-pub(crate) fn relativize_subst_paths(val: &mut ResolverValue, prefix_segments: &[String]) {
+fn relativize_subst_paths(
+    val: &mut ResolverValue,
+    prefix_segments: &[String],
+    done: &mut Relativized,
+) {
     match val {
         ResolverValue::Subst(s) => {
             let prefix: Vec<Segment> = prefix_segments
@@ -249,27 +272,50 @@ pub(crate) fn relativize_subst_paths(val: &mut ResolverValue, prefix_segments: &
         }
         ResolverValue::Concat(c) => {
             for node in &mut c.nodes {
-                relativize_subst_paths(node, prefix_segments);
+                relativize_subst_paths(node, prefix_segments, done);
             }
         }
         ResolverValue::Obj(o) => {
-            relativize_res_obj(o, prefix_segments);
+            relativize_fields(o, prefix_segments, done);
         }
         ResolverValue::UnresolvedArray(items) => {
             for item in items {
-                relativize_subst_paths(item, prefix_segments);
+                relativize_subst_paths(item, prefix_segments, done);
             }
         }
         ResolverValue::Resolved(_) => {}
     }
 }
 
+/// The shared saved values [`relativize_res_obj`] has rewritten: the original,
+/// kept so that its address stays taken, and its rewritten form. A saved value
+/// reached twice is rewritten once and stays shared.
+type Relativized = HashMap<*const ResolverValue, (Arc<ResolverValue>, Arc<ResolverValue>)>;
+
 pub(crate) fn relativize_res_obj(obj: &mut ResObj, prefix_segments: &[String]) {
+    relativize_fields(obj, prefix_segments, &mut Relativized::new());
+}
+
+fn relativize_fields(obj: &mut ResObj, prefix_segments: &[String], done: &mut Relativized) {
     for val in obj.fields.values_mut() {
-        relativize_subst_paths(val, prefix_segments);
+        relativize_subst_paths(val, prefix_segments, done);
     }
     for val in obj.prior_values.values_mut() {
-        relativize_subst_paths(val, prefix_segments);
+        let original = Arc::clone(val);
+        let rewritten = match done.get(&Arc::as_ptr(&original)) {
+            Some((_, rewritten)) => Arc::clone(rewritten),
+            None => {
+                let mut copy = (*original).clone();
+                relativize_subst_paths(&mut copy, prefix_segments, done);
+                let copy = Arc::new(copy);
+                done.insert(
+                    Arc::as_ptr(&original),
+                    (Arc::clone(&original), Arc::clone(&copy)),
+                );
+                copy
+            }
+        };
+        *val = rewritten;
     }
 }
 
@@ -363,7 +409,7 @@ mod tests {
         }
         let mut p = IndexMap::new();
         for (k, v) in priors {
-            p.insert(k.to_string(), v);
+            p.insert(k.to_string(), Arc::new(v));
         }
         ResObjTy {
             fields: f,
@@ -431,7 +477,7 @@ mod tests {
             .prior_values
             .get("a")
             .expect("outer prior for `a` should be saved during Obj-Obj merge");
-        let saved_obj = match saved {
+        let saved_obj = match &**saved {
             ResolverValue::Obj(o) => o,
             other => panic!("expected Obj prior, got {other:?}"),
         };

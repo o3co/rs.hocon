@@ -85,7 +85,7 @@ pub fn merge_unresolved(receiver: ResObj, fallback: ResObj) -> ResObj {
             // is discarded into prior rather than merged).
             let has_barrier = recv_priors
                 .get(&k)
-                .map(|p| !matches!(p, ResolverValue::Obj(_)))
+                .map(|p| !matches!(**p, ResolverValue::Obj(_)))
                 .unwrap_or(false);
 
             if let (ResolverValue::Obj(_), ResolverValue::Obj(_)) = (&rv, existing) {
@@ -144,7 +144,9 @@ fn save_fallback_prior(result: &mut types::ResObj, k: &str, prior: types::Resolv
         return;
     }
     if let Some(folded) = fold_self_ref::fold_or_skip_prior(&prior, k, None) {
-        result.prior_values.insert(k.to_string(), folded);
+        result
+            .prior_values
+            .insert(k.to_string(), std::sync::Arc::new(folded));
     }
 }
 
