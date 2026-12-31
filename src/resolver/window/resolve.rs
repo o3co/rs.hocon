@@ -22,6 +22,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 
+use crate::depth::MAX_VALUE_DEPTH;
 use crate::value::ScalarValue;
 
 use super::error::Error;
@@ -813,6 +814,11 @@ impl Resolver {
         let mark = Cell::new(self.st.borrow().memo.mark());
         let body = self.lookup(&s, &view, &restrict, &mark).await;
         self.st.borrow_mut().active.remove(&marker);
+        if let Ok(Some(r)) = &body {
+            if r.depth() > MAX_VALUE_DEPTH {
+                return Err(too_deep(&s).into());
+            }
+        }
         let mut cycle_break = false;
         let r = match body {
             Ok(r) => r,
@@ -1226,6 +1232,15 @@ fn sub_key(s: &Subst) -> String {
 /// §6.3: a re-entry no member caught; `s` closes the cycle.
 fn cycle(s: &Subst) -> Error {
     Error::Cycle {
+        key: sub_key(s),
+        at: (s.line, s.col),
+    }
+}
+
+/// What `s` stands for nests deeper than a value may (host depth, not one of
+/// the model's limits).
+fn too_deep(s: &Subst) -> Error {
+    Error::ValueTooDeep {
         key: sub_key(s),
         at: (s.line, s.col),
     }

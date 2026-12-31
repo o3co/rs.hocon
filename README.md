@@ -773,6 +773,9 @@ When parsing untrusted HOCON input, be aware of:
   contains it, so the limit has to come before the overflow rather than after.
   128 is `serde_json`'s limit, which the `jsonc` adapter has always enforced,
   and it holds on the 2 MiB stack a spawned thread gets.
+- **Value nesting depth:** substitutions can nest a value deeper than any
+  document is written (`a1 = [${a0}]`, `a2 = [${a1}]`, …). The value of a
+  substitution is limited to 1,000 levels, for the same reason.
 - **Mapped path depth:** an environment variable's `__` segments and a
   `.properties` dotted key are limited to 64 segments, matching ts.hocon and
   py.hocon.

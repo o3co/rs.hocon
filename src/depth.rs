@@ -1,7 +1,7 @@
 //! Bounds on how deep a config tree may go.
 //!
-//! Two different limits, because two different things can be too deep, and
-//! because Rust leaves us no third option for either.
+//! Three limits, because three different things can be too deep, and because
+//! Rust leaves us no other option for any of them.
 //!
 //! [`MAX_PATH_SEGMENTS`] bounds a *name* that maps to a path — an environment
 //! variable's `__` segments, a Properties file's dotted key. One name produces
@@ -17,6 +17,9 @@
 //! `catch_unwind` contains and which takes the caller's whole process with it.
 //! Refusing before the stack runs out is the only way to give the caller
 //! something to handle.
+//!
+//! [`MAX_VALUE_DEPTH`] bounds what substitutions build out of a document that
+//! is itself within that limit.
 //!
 //! # Why 128
 //!
@@ -53,26 +56,26 @@ pub(crate) const MAX_PATH_SEGMENTS: usize = 64;
 /// this crate caps what the siblings catch, and why the number is 128.
 pub(crate) const MAX_DOCUMENT_DEPTH: usize = 128;
 
-/// Ceiling on how many times a key may build on its own previous value in a
-/// form that nests (rs#220, #228): the self-reference anywhere but at the
-/// start of the value (`a = [x] ${?a}`, `o = { prev = ${?o} }`,
-/// `a = [${?a}, x]`). Each such line makes the resolved value one level
-/// deeper. A write that refers to its key first (`a += x`, `a = ${a} [x]`,
-/// `s = ${?s} x`) does not count: those load at any length.
+/// Ceiling on how deep the value of a substitution may nest: objects, lists,
+/// and what is kept unresolved under `allow_unresolved` (rs#220, rs#245).
 ///
-/// The resolver keeps its own nesting on the heap, so this ceiling no longer
-/// guards the resolver's stack; it bounds how deep such a value grows, which
-/// later recursive walks of the value (converting it, dropping it) meet. It
-/// is checked where the parser writes the key
-/// (`resolver::window::doc::ChainGuard`), and a write past it fails with a
-/// [`ResolveError`](crate::error::ResolveError) at that line, or at the
-/// include that brings the chain in.
+/// Substitutions nest values deeper than any document is written: a key that
+/// builds on its own value (`o = { prev = ${?o} }`, once per line), or a chain
+/// of keys that each hold the one before (`a1 = [${a0}]`, `a2 = [${a1}]`, …).
+/// Resolving keeps its own nesting on the heap, but converting, cloning,
+/// comparing and dropping a value recurse once per level, so a value without
+/// a ceiling could exhaust the thread's stack.
+///
+/// It is checked where a substitution's lookup finishes, the one step that
+/// can put a value under another value again and again; past it the resolve
+/// fails with a [`ResolveError`](crate::error::ResolveError) at that
+/// substitution. The document's own nesting around it adds at most its own
+/// levels. This is a limit of the host's stack, not one of the resolution
+/// model's (§10.3 leaves host depth to each implementation).
 ///
 /// # Why 1000
 ///
 /// Theoretically: a value 1,000 levels deep, walked recursively, fits a 2 MiB
-/// thread stack with a margin (each level is a few small frames). The bound
-/// is deliberately conservative and is not the resolution model's: the
-/// model's §10.3 limits (rs-C) replace it. A real config does not write one
-/// key on top of itself 1,000 times in a form that nests.
-pub(crate) const MAX_SELF_REF_CHAIN_DEPTH: usize = 1000;
+/// thread stack with a margin (each level is a few small frames). It is the
+/// number of levels the chain of one key was limited to before.
+pub(crate) const MAX_VALUE_DEPTH: usize = 1000;

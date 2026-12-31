@@ -5,14 +5,11 @@
 //! into the new one, so N appends built a value N levels deep, and resolving
 //! it recursed once per level until the stack ran out.
 //!
-//! - A chain whose lines start with the self-reference (`+=`, `a = ${a} …`)
-//!   now stays one level deep; the unit tests in
-//!   `src/resolver/fold_self_ref.rs` check the saved value's shape. Here,
-//!   short chains keep their values.
-//! - A chain that still nests (the self-reference later in the line, or
-//!   inside an object or list) fails with a `ResolveError` past
-//!   `MAX_SELF_REF_CHAIN_DEPTH` (1,000) levels. One input just over it, in
-//!   one file and across includes, checks the error.
+//! - The resolver keeps its nesting on the heap, so a chain loads at any
+//!   length as long as its value stays flat.
+//! - A value that nests (the self-reference inside an object or a list, or a
+//!   chain of keys that each hold the one before, rs#245) fails with a
+//!   `ResolveError` past `MAX_VALUE_DEPTH` (1,000) levels.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -145,32 +142,41 @@ fn appends_across_includes_keep_their_values() {
     );
 }
 
-#[test]
-fn a_chain_that_nests_fails_just_past_the_limit() {
-    // `a = []` is line 1, so the (LIMIT + 1)th prepend is on line LIMIT + 2.
-    let src = format!(
-        "a = []\n{}",
-        lines(LIMIT + 1, |i| format!("a = [{i}] ${{?a}}"))
-    );
-    match parse(&src) {
+/// The error past `LIMIT`: at the substitution whose value is too deep.
+fn too_deep(r: Result<hocon::Config, HoconError>, path: &str, line: usize) {
+    match r {
         Err(HoconError::Resolve(e)) => {
             assert_eq!(
                 e.message,
                 format!(
-                    "self-referential value too deep to resolve: a builds on its previous value more than {LIMIT} levels deep"
+                    "resolved value nested too deeply: more than {LIMIT} levels of objects and lists"
                 )
             );
-            assert_eq!(e.path, "a");
-            assert_eq!((e.line, e.col), (LIMIT + 2, 1));
+            assert_eq!((e.path.as_str(), e.line), (path, line));
         }
         Err(other) => panic!("expected a resolve error, got {other}"),
         Ok(_) => panic!("expected a resolve error, the document loaded"),
     }
 }
 
+/// Every walk over a value's own nesting, on this thread.
+fn walk(cfg: &hocon::Config) {
+    let copy = cfg.clone();
+    assert!(copy == *cfg);
+    assert!(!hocon::_render_json_for_test(&copy).is_empty());
+    assert!(!format!("{copy:?}").is_empty());
+}
+
 #[test]
-fn a_chain_that_nests_across_includes_fails_at_the_include() {
-    // Two includes of a 501-line chain: just past the limit.
+fn a_flat_chain_of_prepends_loads_past_the_limit() {
+    // The self-reference comes last, but the value stays one list: only
+    // nesting counts. (#228 counted such a line as a level and refused the
+    // 1,001st.) Across includes too.
+    let n = LIMIT + 1;
+    let prepends = lines(n, |i| format!("a = [{i}] ${{?a}}"));
+    let cfg = parse(&format!("a = []\n{prepends}")).unwrap();
+    assert_eq!(cfg.get_list("a").unwrap().len(), n);
+
     let dir = tempfile::tempdir().unwrap();
     let body = lines(LIMIT / 2 + 1, |i| format!("a = [{i}] ${{?a}}"));
     std::fs::write(dir.path().join("inc.conf"), body).unwrap();
@@ -180,20 +186,44 @@ fn a_chain_that_nests_across_includes_fails_at_the_include() {
         "a = []\ninclude \"inc.conf\"\ninclude \"inc.conf\"\n",
     )
     .unwrap();
-    match hocon::parse_file_with_env(&root, &HashMap::new()) {
-        Err(HoconError::Resolve(e)) => {
-            assert!(
-                e.message
-                    .starts_with("self-referential value too deep to resolve: a "),
-                "{}",
-                e.message
-            );
-            // The second include's position (its path, column 9).
-            assert_eq!((e.line, e.col), (3, 9));
-        }
-        Err(other) => panic!("expected a resolve error, got {other}"),
-        Ok(_) => panic!("expected a resolve error, the document loaded"),
+    let cfg = hocon::parse_file_with_env(&root, &HashMap::new()).unwrap();
+    assert_eq!(cfg.get_list("a").unwrap().len(), 2 * (LIMIT / 2 + 1));
+}
+
+#[test]
+fn a_key_nests_itself_up_to_the_limit() {
+    // Each line holds the key's value so far; the last line's substitution
+    // stands for the levels of the lines before it.
+    let line = "o = ${?missing} [${?o}]\n";
+    walk(&parse(&line.repeat(LIMIT + 1)).unwrap());
+    too_deep(parse(&line.repeat(LIMIT + 2)), "o", LIMIT + 2);
+}
+
+#[test]
+fn a_chain_of_keys_nests_up_to_the_limit() {
+    // rs#245: `k0 = []`, `k1 = [${k0}]`, …: k_i is i + 1 levels deep.
+    for (open, close) in [("[", "]"), ("{ v = ", " }")] {
+        let chain = |n: usize| -> Vec<String> {
+            let mut l = vec!["k0 = []".to_string()];
+            l.extend((1..=n).map(|i| format!("k{i} = {open}${{k{}}}{close}", i - 1)));
+            l
+        };
+        walk(&parse(&chain(LIMIT).join("\n")).unwrap());
+        let mut lines = chain(LIMIT + 1);
+        too_deep(parse(&lines.join("\n")), &format!("k{LIMIT}"), LIMIT + 2);
+        // The deepest key first: its lookup starts all the others.
+        lines.reverse();
+        too_deep(parse(&lines.join("\n")), &format!("k{LIMIT}"), 1);
     }
+}
+
+#[test]
+fn nesting_inside_a_concatenated_object_is_limited() {
+    // rs#245: `a.x` nests, `a` itself refers only to a missing key.
+    let line = "a = ${?missing} { x = [${a.x}] }\n";
+    let src = |n: usize| format!("a.x = []\n{}", line.repeat(n));
+    walk(&parse(&src(10)).unwrap());
+    too_deep(parse(&src(LIMIT + 1)), "a.x", LIMIT + 2);
 }
 
 #[test]
@@ -204,8 +234,7 @@ fn a_long_object_concatenation_chain_loads_on_a_test_thread() {
     // accessor walk that on the heap, so this loads on the 2 MiB test thread
     // in any build profile (theoretically: the accessors are iterative by
     // construction, so the depth is carried by that, not by a large N here).
-    // It refers to its key first, so it does not count towards the #220
-    // ceiling. Each line's look-back walks every line below it (E16), so the
+    // The value stays two levels deep. Each line's look-back walks every line below it (E16), so the
     // work is theoretically O(N²), the model's `selfcat` probe: a few hundred
     // lines keep the test to seconds in a debug build.
     const N: usize = 300;

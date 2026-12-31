@@ -206,7 +206,7 @@ fn a_sub_config_taken_out_before_resolving_can_still_be_resolved() {
 }
 
 #[test]
-fn a_sub_config_cannot_nest_a_key_past_the_self_reference_limit() {
+fn a_sub_config_cannot_nest_a_key_past_the_depth_limit() {
     // Under `p` these refer to the root's `a`; taken out, to their own key.
     let sub = |n: usize| {
         let lines = "a = ${?missing} [${a}]\n".repeat(n);
@@ -220,5 +220,7 @@ fn a_sub_config_cannot_nest_a_key_past_the_self_reference_limit() {
         hocon::_render_json_for_test(&sub(2).unwrap()),
         r#"{"a":[[0]]}"#
     );
-    assert!(sub(1001).is_err());
+    // The last line's `${a}` stands for the 1,001 levels of the lines before.
+    let err = sub(1002).expect_err("too deep").to_string();
+    assert!(err.contains("resolved value nested too deeply"), "{err}");
 }

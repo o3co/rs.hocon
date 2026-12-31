@@ -120,6 +120,21 @@ impl Val {
         matches!(self, Val::Subst(_) | Val::Concat(_) | Val::Unresolved(_))
     }
 
+    /// How many values that hold others are nested here: a scalar none, a
+    /// list or an object one more than what it holds. What a value kept
+    /// unresolved holds counts as held (converting it walks it too). An
+    /// object built while resolving counts every layer it is built from, also
+    /// what an upper layer hides: that is what is nested in memory.
+    pub(crate) fn depth(&self) -> usize {
+        match self {
+            Val::Scalar(_) | Val::Subst(_) | Val::Concat(_) => 0,
+            Val::Lst(l) => l.depth,
+            Val::Obj(o) => o.depth(),
+            Val::Partial(p) => p.depth,
+            Val::Unresolved(u) => u.depth,
+        }
+    }
+
     pub(crate) fn scalar(value: ScalarValue, quoted: bool) -> Val {
         Val::Scalar(Rc::new(Scalar { value, quoted }))
     }
@@ -127,6 +142,11 @@ impl Val {
     pub(crate) fn lst(items: Vec<Val>, built: bool) -> Val {
         Val::Lst(Rc::new(Lst::new(items, built)))
     }
+}
+
+/// The deepest [`Val::depth`] in `vs`.
+pub(crate) fn max_depth(vs: &[Val]) -> usize {
+    vs.iter().map(Val::depth).max().unwrap_or(0)
 }
 
 /// A string, number, boolean or null. `quoted` records whether a string was
@@ -148,12 +168,14 @@ impl Scalar {
 pub(crate) struct Lst {
     pub items: Vec<Val>,
     pub built: bool,
+    depth: usize,
     res: Cell<Option<bool>>,
 }
 
 impl Lst {
     pub(crate) fn new(items: Vec<Val>, built: bool) -> Lst {
         Lst {
+            depth: 1 + max_depth(&items),
             items,
             built,
             res: Cell::new(None),
@@ -276,6 +298,7 @@ pub(crate) struct Concat {
 /// only by a stack walk under a restriction.
 pub(crate) struct Partial {
     pub stack: Stack,
+    depth: usize,
     carries: Cell<Option<bool>>,
     keeps: Cell<Option<bool>>,
 }
@@ -283,6 +306,7 @@ pub(crate) struct Partial {
 impl Partial {
     pub(crate) fn new(stack: Stack) -> Partial {
         Partial {
+            depth: 1 + max_depth(&stack),
             stack,
             carries: Cell::new(None),
             keeps: Cell::new(None),
@@ -299,6 +323,7 @@ pub(crate) struct Unresolved {
     pub value: Option<Val>,
     pub pieces: Option<Vec<Val>>,
     pub stack: Option<Stack>,
+    depth: usize,
     carries: Cell<Option<bool>>,
     keeps: Cell<Option<bool>>,
 }
@@ -309,6 +334,7 @@ impl Unresolved {
             value: Some(Val::Subst(s.clone())),
             pieces: None,
             stack: None,
+            depth: 0,
             carries: Cell::new(None),
             keeps: Cell::new(None),
         }))
@@ -317,6 +343,7 @@ impl Unresolved {
     pub(crate) fn concat(c: &Rc<Concat>, pieces: Vec<Val>) -> Val {
         Val::Unresolved(Rc::new(Unresolved {
             value: Some(Val::Concat(c.clone())),
+            depth: 1 + max_depth(&pieces),
             pieces: Some(pieces),
             stack: None,
             carries: Cell::new(None),
@@ -328,6 +355,7 @@ impl Unresolved {
         Val::Unresolved(Rc::new(Unresolved {
             value,
             pieces: None,
+            depth: 1 + max_depth(&stack),
             stack: Some(stack),
             carries: Cell::new(None),
             keeps: Cell::new(None),

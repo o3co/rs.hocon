@@ -11,7 +11,7 @@ use indexmap::IndexMap;
 
 use crate::value::{HoconValue, Kept, PlaceholderValue};
 
-use super::doc::{ChainGuard, DConcat, DObj, DSlot, DSubst, DVal};
+use super::doc::{DConcat, DObj, DSlot, DSubst, DVal};
 use super::key::path_key;
 use super::objects::Obj;
 use super::values::{Concat, Path, Slot, Subst, Val};
@@ -80,7 +80,7 @@ fn object_at(m: &IndexMap<String, HoconValue>, path: &[String]) -> DObj {
                 HoconValue::Placeholder(p) => kept_stack(&p.kept, &path),
                 _ => None,
             };
-            let slot = slot.unwrap_or_else(|| DSlot::one(from_hocon(v, &path), 0));
+            let slot = slot.unwrap_or_else(|| DSlot::one(from_hocon(v, &path)));
             (k.clone(), slot)
         })
         .collect();
@@ -97,16 +97,13 @@ fn child(path: &[String], k: &str) -> Vec<String> {
 }
 
 /// A kept stack (top first) of the field at `path` as the document's (bottom
-/// first), or None when a document cannot hold it: a merge kept inside another
-/// value, or more self-references on top of each other than [`ChainGuard`]
-/// allows. They are counted again because `path` starts at another root than
-/// the one the values were written under.
+/// first), or None when it holds a merge kept inside another value, which a
+/// document cannot write.
 fn kept_stack(kept: &[Kept], path: &[String]) -> Option<DSlot> {
     let stack: Option<Vec<DVal>> = kept.iter().rev().map(|k| from_kept(k, path)).collect();
-    let stack = stack.filter(|s| !s.is_empty())?;
-    let chain = stack.iter().map(|v| ChainGuard::nests(v, path)).sum();
-    ChainGuard::check(chain, path, (0, 0)).ok()?;
-    Some(DSlot { stack, chain })
+    Some(DSlot {
+        stack: stack.filter(|s| !s.is_empty())?,
+    })
 }
 
 fn from_kept(k: &Kept, path: &[String]) -> Option<DVal> {

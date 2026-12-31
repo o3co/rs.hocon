@@ -12,17 +12,10 @@
 //! - [`merge_trees`] is the API merge of §8.3 (`with_fallback`): the
 //!   receiver's keys first at every level it merges.
 //! - [`relativize`] mounts an included file at a path (§7.1).
-//! - [`ChainGuard`] is the one place that bounds how deep a key may build on
-//!   its own previous value (rs#220); see its docs.
 
 use indexmap::IndexMap;
 
-use crate::depth::MAX_SELF_REF_CHAIN_DEPTH;
-
-use super::error::Error;
 use crate::value::{ScalarType, ScalarValue};
-
-use super::key::path_key;
 
 /// One written value (§1.1).
 #[derive(Debug, Clone, PartialEq)]
@@ -48,12 +41,10 @@ pub(crate) struct DObj {
     pub flag: bool,
 }
 
-/// A key's stack, **bottom first** (the latest assignment last). `chain` is
-/// [`ChainGuard`]'s count for this stack.
+/// A key's stack, **bottom first** (the latest assignment last).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DSlot {
     pub stack: Vec<DVal>,
-    pub chain: usize,
 }
 
 /// One `${…}` / `${?…}` (§1.1). `path` is the full path, `prefix_len` the
@@ -143,11 +134,8 @@ impl DObj {
 }
 
 impl DSlot {
-    pub(crate) fn one(v: DVal, chain: usize) -> DSlot {
-        DSlot {
-            stack: vec![v],
-            chain,
-        }
+    pub(crate) fn one(v: DVal) -> DSlot {
+        DSlot { stack: vec![v] }
     }
 
     fn top(&self) -> &DVal {
@@ -160,105 +148,21 @@ impl DSlot {
     }
 }
 
-// ------------------------------------------------------------- rs#220 guard
-
-/// How deep a key may build on its own previous value (rs#220, #228).
-///
-/// A value that refers to its own key anywhere but at its start (`a = [x]
-/// ${?a}`, `o = { prev = ${?o} }`) nests the key's previous value one level
-/// deeper each time it is written, and the resolved value is that deep. The
-/// count of such writes on top of each other is a stack's `chain`; a write
-/// that takes it past [`MAX_SELF_REF_CHAIN_DEPTH`] fails the parse with a
-/// typed error at that write. A write that refers to its key first (`a +=
-/// x`, `a = ${a} [x]`) adds nothing: the resolver walks those stacks on a
-/// heap-allocated stack of its own, at any length.
-///
-/// The count is per key's stack, at parse time. It does not see a key inside
-/// an object that is a concatenation's piece (`a = ${?b} {x = [${a.x}]}`), nor
-/// a chain that [`merge_trees`] joins from two documents; those are as
-/// unbounded as a chain of different keys (rs#245).
-///
-/// This bound is deliberately conservative and is not the resolution model's:
-/// §10.3 (rs-C) replaces it. It lives here alone, so that change is one spot.
-pub(crate) struct ChainGuard;
-
-impl ChainGuard {
-    /// 1 when `v`, written at `path`, nests the previous value of `path`:
-    /// a reference to `path` itself anywhere but first, or to a path below
-    /// it outside an object, but first.
-    pub(crate) fn nests(v: &DVal, path: &[String]) -> usize {
-        fn refers(s: &DSubst, path: &[String], in_object: bool) -> bool {
-            s.path.len() >= path.len()
-                && s.path[..path.len()] == *path
-                && (s.path.len() == path.len() || !in_object)
-        }
-        // (value, inside an object, the leading piece of the written value)
-        let mut todo: Vec<(&DVal, bool, bool)> = vec![(v, false, true)];
-        while let Some((x, in_object, leading)) = todo.pop() {
-            match x {
-                DVal::Subst(s) => {
-                    if !leading && refers(s, path, in_object) {
-                        return 1;
-                    }
-                }
-                DVal::Concat(c) => {
-                    for (i, p) in c.pieces.iter().enumerate() {
-                        todo.push((p, in_object, leading && i == 0));
-                    }
-                }
-                DVal::List(items) => todo.extend(items.iter().map(|i| (i, in_object, false))),
-                DVal::Obj(o) => {
-                    for s in o.fields.values() {
-                        todo.extend(s.stack.iter().map(|e| (e, true, false)));
-                    }
-                }
-                DVal::Scalar { .. } => {}
-            }
-        }
-        0
-    }
-
-    /// `chain`, or the typed error when it is past the bound.
-    pub(crate) fn check(chain: usize, path: &[String], at: (usize, usize)) -> Result<usize, Error> {
-        if chain > MAX_SELF_REF_CHAIN_DEPTH {
-            return Err(Error::ChainTooDeep {
-                key: path_key(path),
-                at,
-            });
-        }
-        Ok(chain)
-    }
-}
-
 // ------------------------------------------------------------- §2.2 writes
 
-/// §2.2 at parse time: `stack(k) := fallback(top, stack(k))` in `obj` (the
-/// object at `path`), in place (§10.2 item 8). `top` is a stack, bottom first
-/// (one value for an assignment; an included file's whole stack for an
-/// include). `at` is the position of the assignment or include, for the
-/// [`ChainGuard`] error.
-pub(crate) fn write(
-    obj: &mut DObj,
-    k: &str,
-    top: DSlot,
-    path: &[String],
-    at: (usize, usize),
-) -> Result<(), Error> {
+/// §2.2 at parse time: `stack(k) := fallback(top, stack(k))` in `obj`, in
+/// place (§10.2 item 8). `top` is a stack, bottom first (one value for an
+/// assignment; an included file's whole stack for an include).
+pub(crate) fn write(obj: &mut DObj, k: &str, top: DSlot) {
     let Some(ex) = obj.fields.get_mut(k) else {
         obj.fields.insert(k.to_string(), top);
-        return Ok(());
-    };
-    let kpath = || {
-        let mut p = path.to_vec();
-        p.push(k.to_string());
-        p
+        return;
     };
     if top.ignores_fallbacks() {
         // F2: everything below is dropped, never evaluated.
         *ex = top;
-        return Ok(());
+        return;
     }
-    let chain = ChainGuard::check(ex.chain + top.chain, &kpath(), at)?;
     let pending = top.stack.len() > 1 || ex.stack.len() > 1 || ex.top().is_pending();
     if !pending {
         if let (DVal::Obj(_), DVal::Obj(_)) = (top.top(), ex.top()) {
@@ -266,15 +170,13 @@ pub(crate) fn write(
             let Some(DVal::Obj(t)) = top.stack.into_iter().next() else {
                 unreachable!("F5 on an object");
             };
-            let kp = kpath();
             let Some(DVal::Obj(e)) = ex.stack.last_mut() else {
                 unreachable!("F5 into an object");
             };
             for (kk, tf) in t.fields {
-                write(e, &kk, tf, &kp, at)?;
+                write(e, &kk, tf);
             }
-            ex.chain = chain;
-            return Ok(());
+            return;
         }
         if let DVal::Obj(t) = top.top() {
             if t.is_resolved() {
@@ -283,15 +185,13 @@ pub(crate) fn write(
                     unreachable!("F6 on an object");
                 };
                 t.flag = true;
-                *ex = DSlot::one(DVal::Obj(t), top.chain);
-                return Ok(());
+                *ex = DSlot::one(DVal::Obj(t));
+                return;
             }
         }
     }
     // F3 / F4, F6 with an unresolved object, F7: on top, in place.
     ex.stack.extend(top.stack);
-    ex.chain = chain;
-    Ok(())
 }
 
 // ------------------------------------------------------------- §8.3 merge
@@ -313,7 +213,7 @@ fn merge_obj(t: DObj, e: DObj) -> DObj {
                 out.insert(k, es);
             }
             Some(ts) => {
-                let top = std::mem::replace(ts, DSlot::one(DVal::List(Vec::new()), 0));
+                let top = std::mem::replace(ts, DSlot::one(DVal::List(Vec::new())));
                 *ts = merge_stack(top, es);
             }
         }
@@ -329,7 +229,6 @@ fn merge_stack(top: DSlot, mut ex: DSlot) -> DSlot {
     if top.ignores_fallbacks() {
         return top; // F2
     }
-    let chain = top.chain + ex.chain;
     let pending = top.stack.len() > 1 || ex.stack.len() > 1 || ex.top().is_pending();
     if !pending {
         match (top.stack.last(), ex.stack.last()) {
@@ -341,7 +240,7 @@ fn merge_stack(top: DSlot, mut ex: DSlot) -> DSlot {
                 let Some(DVal::Obj(e)) = ex.stack.pop() else {
                     unreachable!("F5 on an object");
                 };
-                return DSlot::one(DVal::Obj(merge_obj(t, e)), chain);
+                return DSlot::one(DVal::Obj(merge_obj(t, e)));
             }
             (Some(DVal::Obj(t)), _) if t.is_resolved() => {
                 // F6
@@ -349,13 +248,12 @@ fn merge_stack(top: DSlot, mut ex: DSlot) -> DSlot {
                     unreachable!("F6 on an object");
                 };
                 t.flag = true;
-                return DSlot::one(DVal::Obj(t), top.chain);
+                return DSlot::one(DVal::Obj(t));
             }
             _ => {}
         }
     }
     ex.stack.extend(top.stack);
-    ex.chain = chain;
     ex
 }
 

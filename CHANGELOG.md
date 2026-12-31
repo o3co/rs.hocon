@@ -130,17 +130,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   look-backs nor an object concatenated onto its own field N times recurses
   on the thread's stack, in any build profile: `+=` loads at any length, and
   so does `o = ${?o} { k = … }`. What still recurses is a walk over one
-  value's own nesting (converting or dropping a result). A document is at
-  most 128 levels deep, and a key builds on its own value in a nesting form
-  (`o = { prev = ${?o} }`) at most 1,000 times, theoretically well within a
-  2 MiB thread; past that it fails with the same typed error as before
-  (#220, #228), which closes
-  [#230](https://github.com/o3co/rs.hocon/issues/230). A chain of different
-  keys that each nest the one before (`a1 = [${a0}]`, `a2 = [${a1}]`, …) has
-  no limit, as before: a long enough one still exhausts the thread's stack.
-  The same holds for a key inside a concatenated object
-  (`a = ${?b} { x = [${a.x}] }`, repeated), which was a resolve error before
-  ([#245](https://github.com/o3co/rs.hocon/issues/245)). rs#199's post-cut bounds ("substitution
+  value's own nesting (converting or dropping a result), and that is now
+  limited: **the value of a substitution may nest at most 1,000 levels**
+  (objects, lists, and what `allow_unresolved` keeps), theoretically well
+  within a 2 MiB thread. Past it the resolve fails with
+  `resolved value nested too deeply: more than 1000 levels of objects and
+  lists` at that substitution. This covers a chain of keys that each nest
+  the one before (`a1 = [${a0}]`, `a2 = [${a1}]`, …), which had no limit and
+  could abort the process
+  ([#245](https://github.com/o3co/rs.hocon/issues/245)); such a chain of
+  more than 1,000 keys that loaded on a large enough stack is now an error.
+  It replaces #228's limit, which counted the lines of one key that refer to
+  it anywhere but first: a key whose value stays flat (`a = [x] ${?a}`) now
+  loads at any length, and one that nests (`o = { prev = ${?o} }`) has the
+  new message (#220,
+  [#230](https://github.com/o3co/rs.hocon/issues/230)). rs#199's post-cut bounds ("substitution
   cycle too complex", "resolved value too large") are gone: the resolution
   model terminates by itself. **develop has no general limit on the work a
   resolve does after a cycle break until rs-C ports the model's §10.3
