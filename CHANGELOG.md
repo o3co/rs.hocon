@@ -45,8 +45,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   substitution load as before.
 - **`b = ${x}` was lost when two or more later lines added to `b`.** With
   `x = { k = 1 }`, the lines `b = ${x}`, `b.c = 1` and `b.d = 2` gave
-  `{ c = 1, d = 2 }`; `k` is now there too. This covers later lines without
-  substitutions; other merges of three or more values can still lose the
+  `{ c = 1, d = 2 }`; `k` is now there too. If `${x}` has no value, resolving
+  now fails, as it already did with one such line. This covers later lines
+  without substitutions; other merges of three or more values can still lose the
   lowest ([xx.hocon#125](https://github.com/o3co/xx.hocon/issues/125)).
 - **`with_fallback` on unresolved configs could bring back a value that the
   fallback itself had replaced.** With the fallback `a.x = 9`, `a = 5`, an
