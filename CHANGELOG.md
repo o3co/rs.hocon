@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A newline, a `,`, a `}` or the end of the document must follow:
     `include "x.conf" b = 2` is an error. **Workaround**: a comma or a newline
     before `b`.
+- **BREAKING: `include required(file("x.conf"))` looks for `x.conf` in the
+  current directory ([#247](https://github.com/o3co/rs.hocon/issues/247)),**
+  as `include file("x.conf")` does and as Lightbend does. It used to look next
+  to the including file. An absolute path is not affected. **Workaround**:
+  `include required("x.conf")` for a file next to the including one.
 
 ### Fixed
 
