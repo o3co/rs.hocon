@@ -130,28 +130,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on the thread's stack, in any build profile: `+=` loads at any length, and
   so does `o = ${?o} { k = … }`. What still recurses is a walk over one
   value's own nesting (converting or dropping a result), and that is now
-  limited: **the value of a substitution may nest at most 1,000 levels**
-  (objects, lists, and what `allow_unresolved` keeps), theoretically well
-  within a 2 MiB thread. Past it the resolve fails with
-  `resolved value nested too deeply: more than 1000 levels of objects and
-  lists` at that substitution. This covers a chain of keys that each nest
-  the one before (`a1 = [${a0}]`, `a2 = [${a1}]`, …), which had no limit and
-  could abort the process
-  ([#245](https://github.com/o3co/rs.hocon/issues/245)); such a chain of
-  more than 1,000 keys that loaded on a large enough stack is now an error.
-  It replaces #228's limit, which counted the lines of one key that refer to
-  it anywhere but first: a key whose value stays flat (`a = [x] ${?a}`) now
-  loads at any length, and one that nests (`o = { prev = ${?o} }`) has the
-  new message (#220,
+  limited: **the value of a substitution may nest at most 500 levels**
+  (objects, lists, and what `allow_unresolved` keeps), so that with the 128
+  levels of a document around it, it theoretically fits a 2 MiB thread in a
+  debug build too. Past it the resolve fails with `resolved value nested too
+  deeply: more than 500 levels of objects and lists` at a substitution on
+  the chain. This covers a chain of keys that each nest the one before
+  (`a1 = [${a0}]`, `a2 = [${a1}]`, …), which had no limit and could abort the
+  process ([#245](https://github.com/o3co/rs.hocon/issues/245)); such a
+  chain of more than 500 keys that loaded on a large enough stack is now an
+  error. It replaces #228's limit, which counted the lines of one key that
+  refer to it anywhere but first, up to 1,000: a key whose value stays flat
+  (`a = [x] ${?a}`) now loads at any length, and one that nests
+  (`o = { prev = ${?o} }`) more than 500 levels is an error with the new
+  message (#220,
   [#230](https://github.com/o3co/rs.hocon/issues/230)).
 
   **Limits after a cycle break** (resolution-model §10.3). Optional
   substitutions that form a cycle (`a = ${?b}`, `b = ${?a}`) resolve, but a
   dense web of them, or a ring that doubles its value on every lap, can need
   unbounded work. From such a break until the outermost substitution around
-  it finishes, a resolve may start at most 100,000 lookups and build at most
-  10,000 weight units per value of the document (a unit is a value, or 16
-  bytes of a string). Past either it fails with a `ResolveError` whose new
+  it finishes, lookups and the values built are counted; the counts add up
+  over all such cycles of one resolve. A resolve may count at most 100,000
+  lookups, and 10,000 weight units per value of the document (a unit is a
+  value, or 16 bytes of a string). Past either it fails with a `ResolveError` whose new
   field `kind` is `ResolveErrorKind::ResolutionLimit` and whose message
   starts with `resolution limit exceeded after a cycle break`; every other
   `ResolveError` has the kind `Other`. A document without such a cycle is
@@ -163,11 +165,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - documents those bounds refused now load, for example two keys that read
     each other eight times, a 16-key ring of lists, or a large document that
     holds one harmless cycle;
-  - **a config that loaded can now be an error**: one that starts more than
-    100,000 lookups inside one cycle's region (for example `copy = ${app}`
-    written before an `app` that holds a real cycle and more than 100,000
-    substitutions; written after `app`, it loads). The old work bound was
-    5,000,000 units.
+  - **a config that loaded can now be an error**: one whose cycles together
+    count more than 100,000 lookups. Examples are many small webs of cycles,
+    or `copy = ${app}` written before an `app` that holds a real cycle and
+    more than 100,000 substitutions (written after `app`, it loads). The old
+    work bound was 5,000,000 units.
 
 ### Fixed
 

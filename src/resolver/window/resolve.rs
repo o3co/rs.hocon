@@ -101,6 +101,10 @@ struct State {
     /// §5.3 / §11 J7: > 0 while find walks a kept stack again; no full
     /// result answers a restricted request then.
     raw: usize,
+    /// The lists and objects entered on the way from the outermost lookup, or
+    /// from the last [`Resolver::find`], to where the resolve is: levels the
+    /// value being built will have.
+    nesting: usize,
     /// Every slot a view was given: a view keys a slot by its identity, so
     /// the slot is kept for the whole resolve and its address never reused.
     keep: Vec<Rc<Slot>>,
@@ -367,6 +371,7 @@ impl Resolver {
                 if restrict.is_some() {
                     return Ok(Some(v)); // §3.4: a list is returned unchanged
                 }
+                self.st.borrow_mut().nesting += 1;
                 let mut items = Vec::with_capacity(l.items.len());
                 for item in &l.items {
                     let r = self
@@ -377,6 +382,7 @@ impl Resolver {
                         items.push(r); // §7.3: a missing item is dropped
                     }
                 }
+                self.st.borrow_mut().nesting -= 1;
                 Ok(Some(Val::lst(items, true)))
             }
             Val::Obj(o) => {
@@ -414,6 +420,7 @@ impl Resolver {
         let Some(rest) = restrict else {
             // §3.6: every key in order; an EMPTY slot is absent (§4.3), a
             // missing value is omitted.
+            self.st.borrow_mut().nesting += 1;
             let fields = o.fields();
             let mut out = indexmap::IndexMap::with_capacity(fields.len());
             for (k, s) in fields.iter() {
@@ -431,6 +438,7 @@ impl Resolver {
                     );
                 }
             }
+            self.st.borrow_mut().nesting -= 1;
             return Ok(Obj::plain(out, o.flag()));
         };
         let k = rest.head().to_string();
@@ -817,7 +825,22 @@ impl Resolver {
             }))); // §6.2 (a)
         }
         self.limits.borrow_mut().frame_started(&s)?;
-        self.st.borrow_mut().active.insert(marker.clone());
+        // A value that will be too deep is refused on the way down, before
+        // the levels below are built and merged. (A re-entry could still
+        // abandon some of these levels: a cycle through more lists and
+        // objects than the limit is refused too.)
+        let around = {
+            let mut st = self.st.borrow_mut();
+            let around = st.nesting;
+            if st.active.is_empty() {
+                st.nesting = 0; // the document's own levels do not count
+            }
+            st.active.insert(marker.clone());
+            around
+        };
+        if self.st.borrow().nesting > MAX_VALUE_DEPTH {
+            return Err(too_deep(&s).into());
+        }
         let mark = Cell::new(self.st.borrow().memo.mark());
         let body = self.lookup(&s, &view, &restrict, &mark).await;
         if let Ok(Some(r)) = &body {
@@ -828,8 +851,12 @@ impl Resolver {
                 self.limits.borrow_mut().looked_up(r, &s)?;
             }
         }
-        self.st.borrow_mut().active.remove(&marker);
-        let outermost = self.st.borrow().active.is_empty();
+        let outermost = {
+            let mut st = self.st.borrow_mut();
+            st.active.remove(&marker);
+            st.nesting = around; // a re-entry leaves levels open
+            st.active.is_empty()
+        };
         let mut cycle_break = false;
         let r = match body {
             Ok(r) => r,
@@ -906,7 +933,9 @@ impl Resolver {
     ) -> R<Res> {
         // §7.2 steps 1–2: the full path, then (only if not found) the path
         // as written in an included file. When both reach an EMPTY, the
-        // full path's is the one §6.3 uses.
+        // full path's is the one §6.3 uses. What find resolves are values of
+        // their own, not a part of the one being built.
+        let nesting = std::mem::take(&mut self.st.borrow_mut().nesting);
         let (mut slot, mut empty) = self.find(s.path.clone(), view, s).await?;
         if slot.is_none() && s.prefix_len > 0 {
             let orig: Path = s.path[s.prefix_len..].to_vec().into();
@@ -916,6 +945,7 @@ impl Resolver {
                 empty = empty2;
             }
         }
+        self.st.borrow_mut().nesting = nesting;
         // §5.4: what find memoized is kept if the leaf's resolution re-enters.
         mark.set(self.st.borrow().memo.mark());
         let Some(slot) = slot else {

@@ -67,15 +67,18 @@ pub(crate) const MAX_DOCUMENT_DEPTH: usize = 128;
 /// a ceiling could exhaust the thread's stack.
 ///
 /// It is checked where a substitution's lookup finishes, the one step that
-/// can put a value under another value again and again; past it the resolve
-/// fails with a [`ResolveError`](crate::error::ResolveError) at that
-/// substitution. The document's own nesting around it adds at most its own
+/// can put a value under another value again and again, and on the way down
+/// into nested lookups, so that a long chain fails before its levels are
+/// built. Past it the resolve fails with a
+/// [`ResolveError`](crate::error::ResolveError) at a substitution on the
+/// chain. The document's own nesting around the value adds at most its own
 /// levels. This is a limit of the host's stack, not one of the resolution
 /// model's (§10.3 leaves host depth to each implementation).
 ///
-/// # Why 1000
+/// # Why 500
 ///
-/// Theoretically: a value 1,000 levels deep, walked recursively, fits a 2 MiB
-/// thread stack with a margin (each level is a few small frames). It is the
-/// number of levels the chain of one key was limited to before.
-pub(crate) const MAX_VALUE_DEPTH: usize = 1000;
+/// Theoretically, from the frames the walks have: a level of objects takes
+/// about 2 KiB of stack in a debug build, the costliest case. 500 levels, and
+/// the 128 a document may have around them, then use about 1.3 MiB of the
+/// 2 MiB a spawned thread gets; 1,000 would not fit.
+pub(crate) const MAX_VALUE_DEPTH: usize = 500;

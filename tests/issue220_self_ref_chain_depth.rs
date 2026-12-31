@@ -9,14 +9,14 @@
 //!   length as long as its value stays flat.
 //! - A value that nests (the self-reference inside an object or a list, or a
 //!   chain of keys that each hold the one before, rs#245) fails with a
-//!   `ResolveError` past `MAX_VALUE_DEPTH` (1,000) levels.
+//!   `ResolveError` past `MAX_VALUE_DEPTH` (500) levels.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use hocon::HoconError;
 
-const LIMIT: usize = 1000;
+const LIMIT: usize = 500;
 
 fn parse(src: &str) -> Result<hocon::Config, HoconError> {
     hocon::parse_with_env(src, &HashMap::new())
@@ -142,8 +142,9 @@ fn appends_across_includes_keep_their_values() {
     );
 }
 
-/// The error past `LIMIT`: at the substitution whose value is too deep.
-fn too_deep(r: Result<hocon::Config, HoconError>, path: &str, line: usize) {
+/// The error past `LIMIT`, at a substitution of `key` (for a chain resolved
+/// from its top, the one that enters the first level too many).
+fn too_deep(r: Result<hocon::Config, HoconError>, key: &str, line: usize) {
     match r {
         Err(HoconError::Resolve(e)) => {
             assert_eq!(
@@ -152,7 +153,7 @@ fn too_deep(r: Result<hocon::Config, HoconError>, path: &str, line: usize) {
                     "resolved value nested too deeply: more than {LIMIT} levels of objects and lists"
                 )
             );
-            assert_eq!((e.path.as_str(), e.line), (path, line));
+            assert_eq!((e.path.as_str(), e.line), (key, line));
         }
         Err(other) => panic!("expected a resolve error, got {other}"),
         Ok(_) => panic!("expected a resolve error, the document loaded"),
@@ -172,13 +173,13 @@ fn a_flat_chain_of_prepends_loads_past_the_limit() {
     // The self-reference comes last, but the value stays one list: only
     // nesting counts. (#228 counted such a line as a level and refused the
     // 1,001st.) Across includes too.
-    let n = LIMIT + 1;
+    let n = 1001;
     let prepends = lines(n, |i| format!("a = [{i}] ${{?a}}"));
     let cfg = parse(&format!("a = []\n{prepends}")).unwrap();
     assert_eq!(cfg.get_list("a").unwrap().len(), n);
 
     let dir = tempfile::tempdir().unwrap();
-    let body = lines(LIMIT / 2 + 1, |i| format!("a = [{i}] ${{?a}}"));
+    let body = lines(501, |i| format!("a = [{i}] ${{?a}}"));
     std::fs::write(dir.path().join("inc.conf"), body).unwrap();
     let root = dir.path().join("root.conf");
     std::fs::write(
@@ -187,7 +188,7 @@ fn a_flat_chain_of_prepends_loads_past_the_limit() {
     )
     .unwrap();
     let cfg = hocon::parse_file_with_env(&root, &HashMap::new()).unwrap();
-    assert_eq!(cfg.get_list("a").unwrap().len(), 2 * (LIMIT / 2 + 1));
+    assert_eq!(cfg.get_list("a").unwrap().len(), 2 * 501);
 }
 
 #[test]
@@ -196,7 +197,23 @@ fn a_key_nests_itself_up_to_the_limit() {
     // stands for the levels of the lines before it.
     let line = "o = ${?missing} [${?o}]\n";
     walk(&parse(&line.repeat(LIMIT + 1)).unwrap());
-    too_deep(parse(&line.repeat(LIMIT + 2)), "o", LIMIT + 2);
+    assert!(parse(&line.repeat(LIMIT + 2)).is_err());
+}
+
+#[test]
+fn a_long_chain_fails_before_its_levels_are_built() {
+    // Theoretically, the look-backs of these object chains merge about n^3
+    // values for n lines (the reference model does too), so the error must
+    // come on the way down: the last line enters level 1, the line before it
+    // level 2, and so on.
+    let n = 1001;
+    for line in [
+        "o = { prev = ${?o} }\n",
+        "o = ${?missing} { v = ${?o} }\n",
+        "o = ${?missing} [${?o}]\n",
+    ] {
+        too_deep(parse(&line.repeat(n)), "o", n - LIMIT - 1);
+    }
 }
 
 #[test]
@@ -209,12 +226,54 @@ fn a_chain_of_keys_nests_up_to_the_limit() {
             l
         };
         walk(&parse(&chain(LIMIT).join("\n")).unwrap());
+        // In document order each key is kept before the next one reads it.
         let mut lines = chain(LIMIT + 1);
         too_deep(parse(&lines.join("\n")), &format!("k{LIMIT}"), LIMIT + 2);
         // The deepest key first: its lookup starts all the others.
         lines.reverse();
-        too_deep(parse(&lines.join("\n")), &format!("k{LIMIT}"), 1);
+        assert!(parse(&lines.join("\n")).is_err());
+        lines.remove(0);
+        walk(&parse(&lines.join("\n")).unwrap());
     }
+}
+
+#[test]
+fn the_deepest_value_in_the_deepest_document_is_walked() {
+    // The value of `${k}` at the limit, inside 120 of the document's own
+    // levels, on this 2 MiB thread and in a debug build too.
+    for (open, close) in [("[", "]"), ("{ v = ", " }")] {
+        let mut src = String::from("k0 = []\n");
+        for i in 1..LIMIT {
+            src += &format!("k{i} = {open}${{k{}}}{close}\n", i - 1);
+        }
+        let outer = format!("${{k{}}}", LIMIT - 1);
+        src += &format!(
+            "out = {}{outer}{}\n",
+            "{ w = ".repeat(120),
+            " }".repeat(120)
+        );
+        let cfg = parse(&src).unwrap();
+        walk(&cfg);
+        let sub = cfg.get_config("out").unwrap();
+        let more = hocon::parse("more = 1").unwrap();
+        let merged = sub
+            .with_fallback(&more)
+            .resolve(hocon::ResolveOptions::defaults())
+            .unwrap();
+        walk(&merged);
+    }
+}
+
+#[test]
+fn flat_values_in_nested_lookups_are_not_deep() {
+    // Each line's look-back passes through an object of the line before, but
+    // the list it reads stays flat.
+    let n = LIMIT + 100;
+    let src = format!(
+        "s = {{ l = [] }}\n{}",
+        lines(n, |i| format!("s = ${{?missing}} {{ l = ${{s.l}} [{i}] }}"))
+    );
+    assert_eq!(parse(&src).unwrap().get_list("s.l").unwrap().len(), n);
 }
 
 #[test]
