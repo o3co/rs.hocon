@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING: an include that is not closed, or that is followed by
+  something else on its line, is a `HoconError::Parse`
+  ([xx.hocon#129](https://github.com/o3co/xx.hocon/issues/129)).** Most of
+  these used to load; Lightbend rejects them. In an
+  included file it is a `HoconError::Resolve` naming that file, as for any
+  other parse error there.
+  - Each `(` needs its `)`, and no more: `include required("x.conf"` and
+    `include required("x.conf"))` are errors.
+  - A newline, a `,`, a `}` or the end of the document must follow:
+    `include "x.conf" b = 2` is an error. **Workaround**: a comma or a newline
+    before `b`.
+
 ### Fixed
 
 - **A `\uXXXX` surrogate-pair escape in a quoted string is now one character

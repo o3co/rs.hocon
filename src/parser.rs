@@ -702,7 +702,57 @@ impl<'a> Parser<'a> {
         Ok(segments)
     }
 
+    /// Parses an include up to its end: it has one `(` and one `)` per
+    /// `required`, `file` and `package`, and a newline, `,`, `}` or the end of
+    /// the document follows (o3co/xx.hocon#129).
     fn parse_include(&mut self) -> Result<AstField, ParseError> {
+        let start = self.pos;
+        let (field, wrappers) = self.parse_include_argument()?;
+        let opening: String = self.tokens[start..self.pos]
+            .iter()
+            .filter(|t| t.kind == TokenKind::Unquoted)
+            .flat_map(|t| t.value.chars().filter(|c| matches!(c, '(' | ')')))
+            .collect();
+        if opening != "(".repeat(wrappers) {
+            return Err(ParseError {
+                message: "expected one '(' after each include qualifier".into(),
+                line: field.pos.line,
+                col: field.pos.col,
+            });
+        }
+
+        // `))` lexes as one token, `) )` as two; `)x` closes nothing.
+        let mut open = wrappers;
+        while self.peek_kind() == TokenKind::Unquoted && self.peek_value().chars().all(|c| c == ')')
+        {
+            let closed = self.peek_value().len();
+            if closed > open {
+                return Err(ParseError {
+                    message: "unexpected ')' after the include".into(),
+                    line: self.peek_line(),
+                    col: self.peek_col() + open,
+                });
+            }
+            open -= closed;
+            self.advance();
+        }
+        let expected = match self.peek_kind() {
+            _ if open > 0 => "')' to close the include",
+            TokenKind::Newline | TokenKind::Comma | TokenKind::RBrace | TokenKind::Eof => {
+                return Ok(field)
+            }
+            _ => "a newline or ',' after the include",
+        };
+        Err(ParseError {
+            message: format!("expected {expected}, got {:?}", self.peek_kind()),
+            line: self.peek_line(),
+            col: self.peek_col(),
+        })
+    }
+
+    /// Parses an include up to its last quoted string, and returns how many of
+    /// `required`, `file` and `package` it has.
+    fn parse_include_argument(&mut self) -> Result<(AstField, usize), ParseError> {
         let p = self.current_pos();
         self.skip(&[TokenKind::Newline]);
 
@@ -756,6 +806,12 @@ impl<'a> Parser<'a> {
                         }
                         // else: bare "(content" — inner content; fall through to path reading below
                     }
+                } else {
+                    return Err(ParseError {
+                        message: "expected '(' after 'required' in an include".into(),
+                        line: self.peek_line(),
+                        col: self.peek_col(),
+                    });
                 }
             } else {
                 // raw starts with "required(" — consume this token.
@@ -871,21 +927,7 @@ impl<'a> Parser<'a> {
                 // already produced by the lexer — lexer unescapes quoted strings).
                 validate_package_file_arg(&file_arg, err_line, err_col)?;
 
-                // Consume closing ")" — required; must be the next Unquoted token.
-                // (e.g. ")" for bare form or "))" for required(package(...)) form)
-                if self.peek_kind() == TokenKind::Unquoted && self.peek_value().starts_with(')') {
-                    self.advance();
-                } else {
-                    return Err(ParseError {
-                        message: "include package(): expected closing ')' after file argument \
-                                  (E11 syntax)"
-                            .into(),
-                        line: err_line,
-                        col: err_col,
-                    });
-                }
-
-                return Ok(AstField {
+                let field = AstField {
                     key: vec![],
                     value: AstNode::PackageInclude {
                         identifier,
@@ -895,7 +937,8 @@ impl<'a> Parser<'a> {
                     },
                     append: false,
                     pos: p,
-                });
+                };
+                return Ok((field, usize::from(required) + 1));
             }
         }
 
@@ -928,12 +971,6 @@ impl<'a> Parser<'a> {
             // Simple: include required("path") or include "path"
             path = self.peek_value().to_string();
             self.advance();
-            if required {
-                // Consume closing ")" — may be part of an Unquoted token or standalone
-                if self.peek_kind() == TokenKind::Unquoted && self.peek_value().starts_with(')') {
-                    self.advance();
-                }
-            }
         } else if (self.peek_kind() == TokenKind::Unquoted
             && (self.peek_value() == "file" || self.peek_value().starts_with("file(")))
             || file_prefix_consumed
@@ -962,31 +999,6 @@ impl<'a> Parser<'a> {
             }
             path = self.peek_value().to_string();
             self.advance();
-            // Consume the closing paren token(s): `))` lexes fused, but spaced
-            // forms like `required( file( "x" ) )` produce consecutive
-            // standalone ")" tokens. Only tokens consisting entirely of ')'
-            // characters count — a fused `)junk` token is NOT a closing paren
-            // and stays in the stream to surface as a parse error (Copilot
-            // review on #149; `,` / `}` are lexer stop chars, so `),` never
-            // fuses). Anything after the parens also stays: an include inside
-            // an object literal may be followed by `, field = value` on the
-            // same line (issue #149 — the previous skip-to-end-of-line here
-            // swallowed those sibling fields).
-            let mut saw_close_paren = false;
-            while self.peek_kind() == TokenKind::Unquoted
-                && !self.peek_value().is_empty()
-                && self.peek_value().chars().all(|c| c == ')')
-            {
-                saw_close_paren = true;
-                self.advance();
-            }
-            if !saw_close_paren {
-                return Err(ParseError {
-                    message: "expected closing ')' after include file path".into(),
-                    line: err_line,
-                    col: err_col,
-                });
-            }
         } else {
             let line = self.peek_line();
             let col = self.peek_col();
@@ -997,7 +1009,7 @@ impl<'a> Parser<'a> {
             });
         }
 
-        Ok(AstField {
+        let field = AstField {
             key: vec![],
             value: AstNode::Include {
                 path,
@@ -1007,7 +1019,9 @@ impl<'a> Parser<'a> {
             },
             append: false,
             pos: p,
-        })
+        };
+        let wrappers = usize::from(required) + usize::from(is_file || file_prefix_consumed);
+        Ok((field, wrappers))
     }
 
     // No helper methods for package validation in parser — it's a module-level fn.
