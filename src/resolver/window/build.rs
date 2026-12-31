@@ -252,9 +252,9 @@ impl<'a> Builder<'a> {
     }
 }
 
-/// §1.3 at parse time (§1.4): join left to right; a substitution, or an
-/// object that holds one next to a list (which would need the list
-/// conversion), stays a piece of its own.
+/// §1.3 at parse time (§1.4): join left to right; a substitution, or an object
+/// that cannot be converted to a list yet (`index_key_undecided`), stays a
+/// piece of its own.
 fn consolidate(pieces: Vec<DVal>, at: (usize, usize)) -> Result<Vec<DVal>, Error> {
     let mut out: Vec<DVal> = Vec::with_capacity(pieces.len());
     for p in pieces {
@@ -285,14 +285,16 @@ fn join(out: &mut Vec<DVal>, right: DVal, at: (usize, usize)) -> Result<(), Erro
         out.push(right);
         return Ok(());
     }
-    // Rule 0: an object next to a list is first converted to a list, when it
-    // is resolved; an unresolved one waits for the resolve.
+    // Rule 0: an object next to a list is first converted to a list, a
+    // substitution in it becoming an item: each join converts on its own, so
+    // the next object does not merge into this one. The object after one that
+    // has to wait (`index_key_undecided`) is kept apart as well.
     let mut right = right;
     match (left_kind, right_kind) {
         (Kind::Obj, Kind::List) => {
             let left = out.last_mut().expect("a built piece");
             let DVal::Obj(o) = &*left else { unreachable!() };
-            if !o.is_resolved() {
+            if index_key_undecided(o) {
                 out.push(right);
                 return Ok(());
             }
@@ -300,12 +302,24 @@ fn join(out: &mut Vec<DVal>, right: DVal, at: (usize, usize)) -> Result<(), Erro
         }
         (Kind::List, Kind::Obj) => {
             let DVal::Obj(o) = &right else { unreachable!() };
-            if !o.is_resolved() {
+            if index_key_undecided(o) {
                 out.push(right);
                 return Ok(());
             }
             let left = out.last().expect("a built piece");
             right = numeric_obj_to_list(o).ok_or_else(|| mismatch(left, &right))?;
+        }
+        (Kind::Obj, Kind::Obj) if out.len() > 1 => {
+            let below = &out[out.len() - 2];
+            if matches!(below, DVal::List(_) | DVal::Obj(_)) {
+                // `left` waits to be converted: `right` will meet a list too.
+                let DVal::Obj(o) = &right else { unreachable!() };
+                if !index_key_undecided(o) {
+                    right = numeric_obj_to_list(o).ok_or_else(|| mismatch(below, &right))?;
+                }
+                out.push(right);
+                return Ok(());
+            }
         }
         _ => {}
     }
@@ -358,7 +372,17 @@ impl Kind {
     }
 }
 
-/// S15.3–S15.5 for a resolved object at parse time.
+/// True for an object that cannot become a list while parsing: an index key was
+/// assigned more than once and what is below still counts
+/// (`{0 = 1, 0 = ${?x}}`). A list item holds one value, so the join waits until
+/// the key is resolved.
+fn index_key_undecided(o: &DObj) -> bool {
+    o.fields
+        .iter()
+        .any(|(k, s)| s.stack.len() > 1 && crate::numeric_array::parse_eligible_key(k).is_some())
+}
+
+/// S15.3–S15.5 for an object at parse time whose index keys hold one value each.
 fn numeric_obj_to_list(o: &DObj) -> Option<DVal> {
     let mut eligible: Vec<(i32, DVal)> = o
         .fields
