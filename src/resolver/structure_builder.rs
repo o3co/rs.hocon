@@ -95,12 +95,16 @@ impl<'a> StructureBuilder<'a> {
             return Ok(());
         }
 
+        let mut field = field;
         let head = field.key[0].clone();
-        let tail: Vec<String> = field.key[1..].to_vec();
 
-        if !tail.is_empty() {
-            // Nested key: create synthetic object
-            let synthetic = AstNode::Object {
+        if field.key.len() > 1 {
+            // Nested key: `a.b = v` is `a { b = v }`. Rewritten in place, not
+            // by calling this function again: the extra frame per segment made
+            // a dotted key cost more stack than the braces it stands for
+            // (rs.hocon#205).
+            let tail = field.key.split_off(1);
+            field.value = AstNode::Object {
                 fields: vec![AstField {
                     key: tail,
                     value: field.value,
@@ -109,21 +113,12 @@ impl<'a> StructureBuilder<'a> {
                 }],
                 pos: field.pos.clone(),
             };
-            return self.apply_field(
-                obj,
-                AstField {
-                    key: vec![head],
-                    value: synthetic,
-                    append: false,
-                    pos: field.pos,
-                },
-                path_prefix,
-            );
+            field.append = false;
         }
 
         if field.append {
             // S13b.2: `a += b` ≡ `a = ${?a} [b]` (HOCON.md L732). Desugar to that
-            // exact concat AST and re-dispatch through the normal-assignment path
+            // exact concat AST and go on through the normal-assignment path
             // so every `+=` flows through the chained-self-ref machinery
             // (#118/#119/#120), which already accumulates `a = ${?a} [...]` as a
             // duplicate-key chain — including across include boundaries (the
@@ -155,20 +150,10 @@ impl<'a> StructureBuilder<'a> {
                 items: vec![field.value],
                 pos: field.pos.clone(),
             };
-            let synthetic = AstNode::Concat {
+            field.value = AstNode::Concat {
                 nodes: vec![subst, elem_array],
                 pos: field.pos.clone(),
             };
-            return self.apply_field(
-                obj,
-                AstField {
-                    key: vec![head],
-                    value: synthetic,
-                    append: false,
-                    pos: field.pos,
-                },
-                path_prefix,
-            );
         }
 
         // Normal assignment
