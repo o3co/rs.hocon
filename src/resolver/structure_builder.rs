@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::sync::Arc;
 
 use crate::error::ResolveError;
@@ -15,15 +16,21 @@ use super::types::{
     drop_merged_prior, ConcatPlaceholder, InternalResolveOptions, ResObj, ResolverValue,
     SubstPlaceholder,
 };
-use super::utils::{deep_merge_res_obj_into, relativize_res_obj, string_segments_to_key};
+use super::utils::{merge_res_obj_into, relativize_res_obj, string_segments_to_key};
 
 pub(crate) struct StructureBuilder<'a> {
     opts: &'a InternalResolveOptions,
+    /// Whether this file has had an include. From then on an override may
+    /// replace an included value, and Lightbend drops some of those.
+    saw_include: Cell<bool>,
 }
 
 impl<'a> StructureBuilder<'a> {
     pub fn new(opts: &'a InternalResolveOptions) -> Self {
-        StructureBuilder { opts }
+        StructureBuilder {
+            opts,
+            saw_include: Cell::new(false),
+        }
     }
 
     pub fn build(&self, ast: AstNode, path_prefix: &[String]) -> Result<ResObj, ResolveError> {
@@ -52,6 +59,7 @@ impl<'a> StructureBuilder<'a> {
     ) -> Result<(), ResolveError> {
         // Include directive
         if field.key.is_empty() {
+            self.saw_include.set(true);
             if let AstNode::Include {
                 path: include_path,
                 required,
@@ -71,7 +79,7 @@ impl<'a> StructureBuilder<'a> {
                 if !path_prefix.is_empty() {
                     relativize_res_obj(&mut included, path_prefix);
                 }
-                merge_at(obj, included, path_prefix, pos.line, pos.col)?;
+                merge_at(obj, included, path_prefix, pos.line, pos.col, false)?;
                 return Ok(());
             }
 
@@ -91,7 +99,7 @@ impl<'a> StructureBuilder<'a> {
                 if !path_prefix.is_empty() {
                     relativize_res_obj(&mut included, path_prefix);
                 }
-                merge_at(obj, included, path_prefix, pos.line, pos.col)?;
+                merge_at(obj, included, path_prefix, pos.line, pos.col, false)?;
                 return Ok(());
             }
 
@@ -192,7 +200,15 @@ impl<'a> StructureBuilder<'a> {
             obj.reset_keys.insert(head.clone());
         }
 
-        store_field(obj, head, new_val, &child_prefix, &full_key, &field.pos)
+        store_field(
+            obj,
+            head,
+            new_val,
+            &child_prefix,
+            &full_key,
+            &field.pos,
+            !self.saw_include.get(),
+        )
     }
 
     fn ast_to_resolver_value(
@@ -241,6 +257,7 @@ impl<'a> StructureBuilder<'a> {
                 line: pos.line,
                 col: pos.col,
                 prefix_len: 0,
+                default: None,
             })),
             AstNode::Concat { nodes, pos } => {
                 let mut separator_flags = Vec::with_capacity(nodes.len());
@@ -287,6 +304,7 @@ fn store_field(
     child_prefix: &[String],
     full_key: &str,
     pos: &Pos,
+    keep_defaults: bool,
 ) -> Result<(), ResolveError> {
     // A plain object over a plain object: nothing to save (see
     // `ResObj::is_plain`), so merge in place without copying either.
@@ -295,7 +313,7 @@ fn store_field(
             if below.is_plain() && new_obj.is_plain() =>
         {
             drop_merged_prior(&mut obj.prior_values, &head);
-            return merge_at(below, new_obj, child_prefix, pos.line, pos.col);
+            return merge_at(below, new_obj, child_prefix, pos.line, pos.col, false);
         }
         (_, new_val) => new_val,
     };
@@ -360,6 +378,7 @@ fn store_field(
                 child_prefix,
                 pos.line,
                 pos.col,
+                keep_defaults,
             )?;
             return Ok(());
         }
@@ -384,8 +403,9 @@ fn merge_at(
     path_prefix: &[String],
     line: usize,
     col: usize,
+    keep_defaults: bool,
 ) -> Result<(), ResolveError> {
-    deep_merge_res_obj_into(dst, src, path_prefix).map_err(|mut e| {
+    merge_res_obj_into(dst, src, path_prefix, keep_defaults).map_err(|mut e| {
         if e.line == 0 {
             e.line = line;
             e.col = col;

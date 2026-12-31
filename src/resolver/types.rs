@@ -126,6 +126,11 @@ pub struct SubstPlaceholder {
     pub line: usize,
     pub col: usize,
     pub prefix_len: usize,
+    /// The default this optional substitution overrode, which stays the value if
+    /// an environment variable is not set (`db.host = ${?DB_HOST}` after
+    /// `db { host = localhost }`). Set by `keep_overridden_default` only; other
+    /// earlier values are in [`ResObj::prior_values`].
+    pub(crate) default: Option<Arc<ResolverValue>>,
 }
 
 impl ResolverValue {

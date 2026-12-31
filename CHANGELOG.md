@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Overriding several keys of one object from the environment lost the
+  defaults of the variables that are not set
+  ([#200](https://github.com/o3co/rs.hocon/issues/200)).**
+
+  ```hocon
+  db { host = localhost, port = 5432 }
+  db.host = ${?DB_HOST}   # unset
+  db.port = ${?DB_PORT}   # unset
+  url = "jdbc://"${db.host}":"${db.port}
+  ```
+
+  gave `jdbc://:5432`, and `db.host` was gone; it is now
+  `jdbc://localhost:5432`, as in Lightbend and go.hocon. A value that is lost
+  no more can also show where the config had come to rely on its absence.
+  These cases can still lose the default, until the resolution model of
+  [xx.hocon#67](https://github.com/o3co/xx.hocon/issues/67) replaces this one:
+  - the same key is overridden twice (`db.host = ${?A}`, `db.host = ${?B}`);
+  - the default is an object or itself built from a substitution;
+  - the override's path starts with a root key of the config
+    (`db.host = ${?env.host}` in a config with an `env`);
+  - the override comes after an `include` in the same file.
+
 ## [1.14.5] - 2027-01-01
 
 **Patch.** Some configs silently got a wrong value: most notably, what `b =
