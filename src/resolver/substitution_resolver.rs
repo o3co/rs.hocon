@@ -548,6 +548,17 @@ impl<'a> SubstitutionResolver<'a> {
         Ok(())
     }
 
+    /// Whether the document has the first key of `s`'s path, so that `s` is not
+    /// just an environment variable. An included file's path is tried with and
+    /// without the prefix it was included under.
+    fn names_a_document_key(&self, s: &SubstPlaceholder) -> bool {
+        let first = s.prefix_len;
+        s.segments.get(first).is_some_and(|key| {
+            self.root.fields.contains_key(&key.text)
+                || lookup_path(self.root, &s.segments[..=first]).is_some()
+        })
+    }
+
     fn resolve_val(
         &mut self,
         v: &ResolverValue,
@@ -555,7 +566,12 @@ impl<'a> SubstitutionResolver<'a> {
     ) -> Result<Option<HoconValue>, ResolveError> {
         match v {
             ResolverValue::Subst(s) => {
-                let resolved = self.resolve_subst(s, scope)?;
+                let mut resolved = self.resolve_subst(s, scope)?;
+                if let (None, Some(default)) = (&resolved, &s.default) {
+                    if !self.names_a_document_key(s) {
+                        resolved = self.resolve_val(default, scope)?;
+                    }
+                }
                 // rs.hocon#203 review: after a cut, also charge every
                 // substitution result as it is produced, so an array or string
                 // that doubles on every lap of a cycle is stopped while it is

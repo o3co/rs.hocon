@@ -99,6 +99,18 @@ pub(crate) fn deep_merge_res_obj_into(
     src: ResObj,
     path_prefix: &[String],
 ) -> Result<(), ResolveError> {
+    merge_res_obj_into(dst, src, path_prefix, false)
+}
+
+/// [`deep_merge_res_obj_into`]. With `keep_defaults`, for a merge within one
+/// file, an optional override keeps what it replaces (see
+/// [`keep_overridden_default`]).
+pub(crate) fn merge_res_obj_into(
+    dst: &mut ResObj,
+    src: ResObj,
+    path_prefix: &[String],
+    keep_defaults: bool,
+) -> Result<(), ResolveError> {
     let ResObj {
         fields: src_fields,
         prior_values: src_priors,
@@ -119,6 +131,7 @@ pub(crate) fn deep_merge_res_obj_into(
             }
             (_, src_val) => src_val,
         };
+        let mut src_val = src_val;
         let dst_is_obj = dst.fields.get(&k).and_then(as_res_obj);
         let src_obj = as_res_obj(&src_val);
 
@@ -176,7 +189,7 @@ pub(crate) fn deep_merge_res_obj_into(
                         .insert(k.clone(), Arc::new(prior_self_ref_free));
                 }
             }
-            deep_merge_res_obj_into(&mut dst_obj, src_obj, &child_prefix)?;
+            merge_res_obj_into(&mut dst_obj, src_obj, &child_prefix, keep_defaults)?;
             dst.fields.insert(k, ResolverValue::Obj(dst_obj));
             continue;
         }
@@ -195,6 +208,9 @@ pub(crate) fn deep_merge_res_obj_into(
         // (#118/#120 chain-class invariant) as the both-objects branch above.
         if dst.fields.contains_key(&k) {
             if src_reset_keys.contains(&k) {
+                if keep_defaults && !src_priors.contains_key(&k) {
+                    keep_overridden_default(dst, &k, &mut src_val);
+                }
                 dst.prior_values.shift_remove(&k);
             } else {
                 let dst_old = dst.fields.get(&k).cloned().unwrap();
@@ -355,6 +371,27 @@ where
         .join(".")
 }
 
+/// `db.host = ${?X}` over `db { host = localhost }`: hand `localhost` to the
+/// substitution as its default, so it stays the value when the environment has
+/// no X, also after a later `db.port = ${?Y}` (rs.hocon#200).
+///
+/// It is not saved as `host`'s earlier value, which a reference elsewhere could
+/// read. Only a literal other than an object is kept, with nothing saved below
+/// it. The resolution model of o3co/xx.hocon#67 replaces this.
+fn keep_overridden_default(dst: &ResObj, k: &str, over: &mut ResolverValue) {
+    let (ResolverValue::Subst(sp), Some(below)) = (over, dst.fields.get(k)) else {
+        return;
+    };
+    if sp.optional
+        && sp.default.is_none()
+        && !dst.prior_values.contains_key(k)
+        && as_res_obj(below).is_none()
+        && below.is_plain()
+    {
+        sp.default = Some(Arc::new(below.clone()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::fold_self_ref;
@@ -393,6 +430,7 @@ mod tests {
             line: 1,
             col: 1,
             prefix_len: 0,
+            default: None,
         })
     }
 

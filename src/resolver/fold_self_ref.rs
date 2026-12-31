@@ -780,6 +780,7 @@ mod tests {
             line: 1,
             col: 1,
             prefix_len: 0,
+            default: None,
         })
     }
 
@@ -1030,6 +1031,7 @@ mod tests {
             line: 1,
             col: 1,
             prefix_len: 0,
+            default: None,
         })
     }
 

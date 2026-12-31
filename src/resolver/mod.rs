@@ -266,6 +266,7 @@ fn hocon_value_to_resolver(v: &crate::value::HoconValue) -> types::ResolverValue
                 line: 0,
                 col: 0,
                 prefix_len: 0,
+                default: None,
             })
         }
         HoconValue::Object(inner) => ResolverValue::Obj(hocon_map_to_res_obj(inner)),
