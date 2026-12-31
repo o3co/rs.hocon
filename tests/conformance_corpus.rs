@@ -111,26 +111,6 @@ enum Outcome {
 /// published: neither a pass nor a failure.
 type Gap = (&'static str, Outcome, &'static str);
 
-const XX115: &str = "S13.11 / S14b.3 (o3co/xx.hocon#115): an included root-level value \
-     discards the including file's prior value instead of keeping it — pending rs window \
-     port (o3co/xx.hocon#67)";
-
-const XX123: &str = "S13.10 (o3co/xx.hocon#123): a required substitution whose target an \
-     undefined optional removed resolves silently instead of failing; the -pending-125 and \
-     -window cases need the #125 merge stacks too — pending rs window port (o3co/xx.hocon#67)";
-
-const XX125: &str = "#67 / #125 window step (a): resolved values memoized per value instance, \
-     not per path (resolve-memo), and a stack that re-enters its own object (E23, \
-     stack-override) — pending rs window port (o3co/xx.hocon#67)";
-
-const XX188: &str = "E23 rule 1 (o3co/xx.hocon#188, resolution-model §6.3): a cycle whose \
-     closing substitution is required passes out to the first optional member further out, \
-     which gives MISSING — window step (b), xx#188; port pending";
-
-const XX67: &str = "resolution-model (o3co/xx.hocon#67, #125–#128 window): merge stacks, \
-     look-back views, restricted lookup, memo and the interim cycle rule — pending rs window \
-     port";
-
 use Outcome::{Accepted, Mismatch, NotLimit, Rejected};
 
 /// Known gaps that hold only while the case fails with one particular error:
@@ -140,137 +120,13 @@ use Outcome::{Accepted, Mismatch, NotLimit, Rejected};
 /// one, whatever its reason names.
 const GAP_DETAILS: &[(&str, &str)] = &[];
 
-const KNOWN_GAPS: &[Gap] = &[
-    // include-optional-prior (12)
-    ("include-optional-prior/io01", Mismatch, XX115),
-    ("include-optional-prior/io02", Mismatch, XX115),
-    ("include-optional-prior/io03", Mismatch, XX115),
-    ("include-optional-prior/io04", Mismatch, XX115),
-    ("include-optional-prior/io05", Mismatch, XX115),
-    ("include-optional-prior/io06", Mismatch, XX115),
-    ("include-optional-prior/io07", Mismatch, XX115),
-    ("include-optional-prior/io08", Mismatch, XX115),
-    ("include-optional-prior/io16", Mismatch, XX115),
-    ("include-optional-prior/io18", Mismatch, XX115),
-    ("include-optional-prior/io19", Accepted, XX115),
-    ("include-optional-prior/io20", Mismatch, XX115),
-    // resolution-model (74)
-    ("resolution-model/rv005", Mismatch, XX67),
-    ("resolution-model/rv011", Accepted, XX67),
-    ("resolution-model/rv012", Rejected, XX67),
-    ("resolution-model/rv013", Rejected, XX67),
-    ("resolution-model/rv014", Mismatch, XX67),
-    ("resolution-model/rv015", Mismatch, XX67),
-    ("resolution-model/rv016", Rejected, XX67),
-    ("resolution-model/rv017", Rejected, XX67),
-    ("resolution-model/rv018", Mismatch, XX67),
-    ("resolution-model/rv020", Mismatch, XX67),
-    ("resolution-model/rv021", Accepted, XX67),
-    ("resolution-model/rv022", Rejected, XX67),
-    ("resolution-model/rv024", Rejected, XX67),
-    ("resolution-model/rv031", Rejected, XX67),
-    ("resolution-model/rv033", Accepted, XX67),
-    ("resolution-model/rv034", Accepted, XX67),
-    ("resolution-model/rv036", Rejected, XX67),
-    ("resolution-model/rv049", Rejected, XX67),
-    ("resolution-model/rv050", Mismatch, XX67),
-    ("resolution-model/rv051", Accepted, XX67),
-    ("resolution-model/rv053", Mismatch, XX67),
-    ("resolution-model/rv054", Rejected, XX67),
-    ("resolution-model/rv057", Mismatch, XX67),
-    ("resolution-model/rv058", Mismatch, XX67),
-    ("resolution-model/rv061", Accepted, XX67),
-    ("resolution-model/rv064", Rejected, XX67),
-    ("resolution-model/rv066", Accepted, XX67),
-    ("resolution-model/rv067", Accepted, XX67),
-    ("resolution-model/rv072", Mismatch, XX67),
-    ("resolution-model/rv073", Mismatch, XX67),
-    ("resolution-model/rv075", Rejected, XX67),
-    ("resolution-model/rv078", Rejected, XX67),
-    ("resolution-model/rv089", Accepted, XX67),
-    ("resolution-model/rv095", Accepted, XX67),
-    ("resolution-model/rv096", Accepted, XX67),
-    ("resolution-model/rv097", Accepted, XX67),
-    ("resolution-model/rv098", Rejected, XX67),
-    ("resolution-model/rv099", Accepted, XX67),
-    ("resolution-model/rv105", Mismatch, XX67),
-    ("resolution-model/rv106", Mismatch, XX67),
-    ("resolution-model/rv109", Mismatch, XX67),
-    ("resolution-model/rv113", Mismatch, XX67),
-    ("resolution-model/rv114", Rejected, XX67),
-    ("resolution-model/rv115", Accepted, XX67),
-    ("resolution-model/rv117", Accepted, XX67),
-    ("resolution-model/rv118", Accepted, XX67),
-    ("resolution-model/rv120", Accepted, XX67),
-    // Published by o3co/xx.hocon#188 (renamed from rv121-e23-x5-pending-step-b);
-    // must be on disk (PUBLISHED_GAPS).
-    ("resolution-model/rv121", Rejected, XX188),
-    ("resolution-model/rv122", Accepted, XX67),
-    ("resolution-model/rv123", Accepted, XX67),
-    ("resolution-model/rv124", Rejected, XX67),
-    ("resolution-model/rv126", Mismatch, XX67),
-    ("resolution-model/rv129", Rejected, XX67),
-    ("resolution-model/rv131", Mismatch, XX67),
-    ("resolution-model/rv135", Mismatch, XX67),
-    ("resolution-model/rv137", Mismatch, XX67),
-    ("resolution-model/rv141", Mismatch, XX67),
-    ("resolution-model/rv142", Accepted, XX67),
-    ("resolution-model/rv145", Mismatch, XX67),
-    ("resolution-model/rv146", Mismatch, XX67),
-    ("resolution-model/rv147", Accepted, XX67),
-    ("resolution-model/rv148", Mismatch, XX67),
-    // An o3co-limit case: it must fail with a resolution-limit error.
-    ("resolution-model/rv149", Accepted, XX67),
-    ("resolution-model/rv150", Mismatch, XX67),
-    ("resolution-model/rv154", Accepted, XX67),
-    ("resolution-model/rv155", Mismatch, XX67),
-    ("resolution-model/rv158", Rejected, XX67),
-    ("resolution-model/rv159", Rejected, XX67),
-    ("resolution-model/rv160", Mismatch, XX67),
-    ("resolution-model/rv162", Rejected, XX67),
-    ("resolution-model/rv164", Rejected, XX67),
-    ("resolution-model/rv166", Rejected, XX67),
-    ("resolution-model/rv168", Rejected, XX67),
-    ("resolution-model/rv169", Accepted, XX67),
-    // resolve-memo (2)
-    ("resolve-memo/rm01", Mismatch, XX125),
-    ("resolve-memo/rm02", Accepted, XX125),
-    // stack-override (2)
-    ("stack-override/so01", Rejected, XX125),
-    ("stack-override/so04", Mismatch, XX125),
-    // subst-removed-target (25)
-    ("subst-removed-target/rq01", Accepted, XX123),
-    ("subst-removed-target/rq02", Accepted, XX123),
-    ("subst-removed-target/rq03", Accepted, XX123),
-    ("subst-removed-target/rq04", Accepted, XX123),
-    ("subst-removed-target/rq05", Accepted, XX123),
-    ("subst-removed-target/rq06", Accepted, XX123),
-    ("subst-removed-target/rq07", Accepted, XX123),
-    ("subst-removed-target/rq08", Accepted, XX123),
-    ("subst-removed-target/rq09", Accepted, XX123),
-    ("subst-removed-target/rq10", Accepted, XX123),
-    ("subst-removed-target/rq11", Accepted, XX123),
-    ("subst-removed-target/rq12", Accepted, XX123),
-    ("subst-removed-target/rq13", Accepted, XX123),
-    ("subst-removed-target/rq14", Accepted, XX123),
-    ("subst-removed-target/rq15", Accepted, XX123),
-    ("subst-removed-target/rq16", Accepted, XX123),
-    ("subst-removed-target/rq27", Mismatch, XX123),
-    ("subst-removed-target/rq29", Accepted, XX123),
-    ("subst-removed-target/rq30", Mismatch, XX123),
-    ("subst-removed-target/rq31", Mismatch, XX123),
-    ("subst-removed-target/rq32", Mismatch, XX123),
-    ("subst-removed-target/rq33", Mismatch, XX123),
-    ("subst-removed-target/rq34", Mismatch, XX123),
-    ("subst-removed-target/rq39", Mismatch, XX123),
-    ("subst-removed-target/rq40", Accepted, XX123),
-];
+const KNOWN_GAPS: &[Gap] = &[];
 
 /// Known gaps whose xx.hocon PR has merged. Each must be on disk as a case
 /// this file runs: a key that is not on disk would otherwise count as not yet
 /// published, so a rename or removal in xx.hocon would silently stop testing
 /// the gap.
-const PUBLISHED_GAPS: &[&str] = &["resolution-model/rv121"];
+const PUBLISHED_GAPS: &[&str] = &[];
 
 /// The groups this file runs: every directory under `tests/testdata/hocon/`
 /// that is neither [`DEDICATED`] nor [`INPUTS_ONLY`]. Fails when the fetched
@@ -500,21 +356,10 @@ fn corpus_fixtures() {
         "published known gaps not on disk as a run case (renamed or removed in xx.hocon?): {unpublished:?}"
     );
     fixtures::run_all("corpus", &cases, |case| {
-        let (group, stem) = (case.split_once('/').unwrap().0.to_owned(), case.to_owned());
-        // A thread with the 8 MiB a main thread gets: the resolution-limit
-        // cases (resolution-model §10.3, e.g. rv140) recurse deeper than a
-        // test thread's 2 MiB allows in a debug build, and a stack overflow
-        // aborts the whole binary instead of failing one case.
-        let worker = std::thread::Builder::new()
-            .stack_size(8 << 20)
-            .spawn(move || {
-                let stem = &stem[group.len() + 1..];
-                check_case(&group, stem, KNOWN_GAPS)
-            })
-            .expect("spawn case thread");
-        if let Err(panic) = worker.join() {
-            std::panic::resume_unwind(panic);
-        }
+        // On the test thread itself: the resolver keeps its nesting on the
+        // heap (rs#220), so no case needs a larger stack.
+        let (group, stem) = case.split_once('/').unwrap();
+        check_case(group, stem, KNOWN_GAPS)
     });
     eprintln!(
         "corpus: {} case(s) in {} group(s): {groups:?}",
@@ -588,7 +433,7 @@ fn pinned_gap_needs_its_error() {
     const GAPS: &[Gap] = &[("g/rv1", Rejected, "r1"), ("g/rv2", NotLimit, "r2")];
     const PINS: &[(&str, &str)] = &[("g/rv1", "invalid unicode escape")];
     let parse = "ParseError at 4:6: invalid unicode escape";
-    let limit = "ResolveError at 1:1: resolved value too large: 9";
+    let limit = "ResolveError at 1:1: resolution limit exceeded after a cycle break: lookups";
     assert_eq!(
         verdict("g/rv1", Rejected, parse, GAPS, PINS),
         Ok(Some("r1"))

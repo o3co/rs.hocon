@@ -126,3 +126,101 @@ fn config_error_is_not_resolved_false_for_missing_key() {
         "ConfigError::is_not_resolved() must return false for missing-key error"
     );
 }
+
+fn deferred(src: &str) -> hocon::Config {
+    hocon::parse_string_with_options(
+        src,
+        ParseOptions::defaults().with_resolve_substitutions(false),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_collection_getter_reads_a_resolved_child_through_a_kept_stack() {
+    // `a` keeps `${missing}` under its object. `xs` (a resolved list) and `f`
+    // (an object over a scalar) ignore fallbacks, so the peek reads them, for
+    // collection getters as for scalars. `o` does not: `${missing}` may still
+    // add keys to it.
+    let cfg = deferred("a = ${missing}\na = {xs = [1], f = 0, f = {k = 2}, o = {k = 2}}\n")
+        .resolve(hocon::ResolveOptions::defaults().with_allow_unresolved(true))
+        .unwrap();
+    assert!(!cfg.is_resolved());
+    assert_eq!(cfg.get_list("a.xs").unwrap().len(), 1);
+    assert_eq!(cfg.get_config("a.f").unwrap().get_i64("k").unwrap(), 2);
+    assert!(cfg.get_config("a.o").unwrap_err().is_not_resolved());
+    // A scalar getter on a list or an object is still a type error.
+    assert!(cfg
+        .get_string("a.xs")
+        .unwrap_err()
+        .message
+        .starts_with("expected "));
+}
+
+#[test]
+fn a_deferred_list_keeps_its_structure() {
+    // Only the unresolved item is a placeholder; the list is still a list.
+    let cfg = deferred("a = [1, ${b}]\nb = 2\n");
+    match cfg.get("a") {
+        Some(hocon::HoconValue::Array(items)) => {
+            assert_eq!(items.len(), 2);
+            assert!(matches!(items[0], hocon::HoconValue::Scalar(_)));
+            assert!(matches!(items[1], hocon::HoconValue::Placeholder(_)));
+        }
+        other => panic!("expected an array, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_sub_config_taken_out_before_resolving_can_still_be_resolved() {
+    // `get_config` keeps what each value was written as: a concatenation with
+    // its pieces, a key with every assignment.
+    let resolve = |src: &str, fallback: &str| {
+        let cfg = deferred(src)
+            .get_config("p")
+            .unwrap()
+            .with_fallback(&hocon::parse(fallback).unwrap())
+            .resolve(hocon::ResolveOptions::defaults().with_use_system_environment(false))
+            .unwrap();
+        hocon::_render_json_for_test(&cfg)
+    };
+    assert_eq!(
+        resolve("p { x = ${u} suffix }", "u = ok"),
+        r#"{"u":"ok","x":"ok suffix"}"#
+    );
+    assert_eq!(
+        resolve("p { a = ${u}\n a = {x = 1} }", "u = {y = 2}"),
+        r#"{"a":{"x":1,"y":2},"u":{"y":2}}"#
+    );
+    // `${v} ${w}`: the unquoted space between two objects is dropped.
+    assert_eq!(
+        resolve(
+            "p { o { x = ${v} ${w}, l = [${n}] } }",
+            "v = {a = 1}\nw = {b = 2}\nn = 3"
+        ),
+        r#"{"n":3,"o":{"l":[3],"x":{"a":1,"b":2}},"v":{"a":1},"w":{"b":2}}"#
+    );
+    assert_eq!(
+        resolve("p { x = ${\"k.k\"} }", "\"k.k\" = 1"),
+        r#"{"k.k":1,"x":1}"#
+    );
+}
+
+#[test]
+fn a_sub_config_cannot_nest_a_key_past_the_depth_limit() {
+    // Under `p` these refer to the root's `a`; taken out, to their own key.
+    let sub = |n: usize| {
+        let lines = "a = ${?missing} [${a}]\n".repeat(n);
+        deferred(&format!("p {{\na = 0\n{lines}}}"))
+            .get_config("p")
+            .unwrap()
+            .with_fallback(&hocon::parse("").unwrap())
+            .resolve(hocon::ResolveOptions::defaults().with_use_system_environment(false))
+    };
+    assert_eq!(
+        hocon::_render_json_for_test(&sub(2).unwrap()),
+        r#"{"a":[[0]]}"#
+    );
+    // The last line's `${a}` stands for the 257 levels of the lines before.
+    let err = sub(258).expect_err("too deep").to_string();
+    assert!(err.contains("resolved value nested too deeply"), "{err}");
+}

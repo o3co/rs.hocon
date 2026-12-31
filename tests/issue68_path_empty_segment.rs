@@ -167,6 +167,43 @@ fn issue68_parens_in_unquoted_strings_still_allowed() {
     assert_eq!(cfg.get_string("a").unwrap(), "foo(bar)");
 }
 
+// ── S8.1: `:` and `=` never belong to an unquoted value (rs.hocon#212) ───────
+
+#[test]
+fn colon_or_equals_after_a_value_is_rejected_at_its_position() {
+    for (input, reserved, col) in [
+        ("a = x:y", ':', 6),
+        ("a = x=y", '=', 6),
+        ("a = x = y", '=', 7),
+        ("a = 1:2", ':', 6),
+        ("a = [x:y]", ':', 7),
+        ("a { b = x=y }", '=', 10),
+        ("a = {b = 1} : 2", ':', 13),
+        ("a = \"x\":y", ':', 8),
+        ("a = ${?b}:x", ':', 10),
+    ] {
+        match hocon::parse(input) {
+            Err(hocon::HoconError::Parse(e)) => {
+                assert!(
+                    e.message
+                        .contains(&format!("reserved character '{reserved}'")),
+                    "{input}: {e}"
+                );
+                assert_eq!((e.line, e.col), (1, col), "{input}: {e}");
+            }
+            other => panic!("{input}: expected a parse error, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn quoted_colon_or_equals_is_text() {
+    let cfg = hocon::parse("a = \"x:y\"\nb = x\":\"y\nc = x\"=\"y").unwrap();
+    assert_eq!(cfg.get_string("a").unwrap(), "x:y");
+    assert_eq!(cfg.get_string("b").unwrap(), "x:y");
+    assert_eq!(cfg.get_string("c").unwrap(), "x=y");
+}
+
 // ── Fixture parity (xx.hocon shared corpus) ──────────────────────────────────
 
 fn fixture_dir(group: &str) -> PathBuf {
@@ -194,20 +231,6 @@ enum Outcome {
 /// not yet published (its xx.hocon PR is not merged): neither a pass nor a
 /// failure, and an ordinary typed gap once the fixture is on disk.
 type Gap = (&'static str, Outcome, &'static str);
-
-const XX170_PENDING: &str = "rs.hocon#212: pending rs window port (xx.hocon#170)";
-
-/// S8.1 `:` and `=` inside an unquoted value (`a = x:y`): Lightbend rejects
-/// them, rs.hocon still reads them as part of the value.
-const UNQUOTED_FORBIDDEN_KNOWN_GAPS: &[Gap] = &[
-    ("uf05", Outcome::Accepted, XX170_PENDING),
-    ("uf06", Outcome::Accepted, XX170_PENDING),
-    ("uf07", Outcome::Accepted, XX170_PENDING),
-    ("uf08", Outcome::Accepted, XX170_PENDING),
-    ("uf09", Outcome::Accepted, XX170_PENDING),
-    ("uf10", Outcome::Accepted, XX170_PENDING),
-    ("uf11", Outcome::Accepted, XX170_PENDING),
-];
 
 /// The fixture ids of one group, by result.
 #[derive(Debug, Default)]
@@ -313,7 +336,7 @@ fn issue68_path_empty_segment_fixtures() {
 
 #[test]
 fn issue68_unquoted_forbidden_fixtures() {
-    assert_fixture_group_parity("unquoted-forbidden", UNQUOTED_FORBIDDEN_KNOWN_GAPS);
+    assert_fixture_group_parity("unquoted-forbidden", &[]);
 }
 
 /// A fresh, empty fixture directory and expected directory.
@@ -346,29 +369,30 @@ fn write_uf05(dir: &Path, expected: &Path, conf: &str) {
 
 /// A known gap whose fixture is not on disk is not yet published: no failure,
 /// and the "listed gap passes" check does not fire. With the fixture on disk
-/// the entry is an ordinary typed gap: it holds while rs.hocon accepts uf05,
-/// and fails the run when uf05 is rejected (the gap closed) or fails another
-/// way.
+/// the entry is an ordinary typed gap: it holds while uf05 is accepted, and
+/// fails the run when uf05 is rejected (the gap closed) or fails another way.
+/// The gaps here are made up: the group has none today.
 #[test]
 fn absent_known_gap_is_unpublished_until_on_disk() {
+    const GAPS: &[Gap] = &[
+        ("uf05", Outcome::Accepted, "sample"),
+        ("uf06", Outcome::Accepted, "sample"),
+    ];
     let (dir, expected) = group_dirs("two-state");
-    let absent = check_group(&dir, &expected, UNQUOTED_FORBIDDEN_KNOWN_GAPS);
+    let absent = check_group(&dir, &expected, GAPS);
     assert!(absent.failed.is_empty());
     assert!(absent.known_gaps.is_empty());
-    assert_eq!(
-        absent.unpublished,
-        ["uf05", "uf06", "uf07", "uf08", "uf09", "uf10", "uf11"]
-    );
+    assert_eq!(absent.unpublished, ["uf05", "uf06"]);
 
-    write_uf05(&dir, &expected, "a = x:y\n");
-    let present = check_group(&dir, &expected, UNQUOTED_FORBIDDEN_KNOWN_GAPS);
+    write_uf05(&dir, &expected, "a = x y\n");
+    let present = check_group(&dir, &expected, GAPS);
     assert_eq!(present.known_gaps, ["uf05"]);
     assert!(present.failed.is_empty());
     assert!(!present.unpublished.contains(&"uf05"));
 
     // The gap closes: rs.hocon rejects uf05. The listed gap fails the run.
     write_uf05(&dir, &expected, "a = x`y\n");
-    let closed = check_group(&dir, &expected, UNQUOTED_FORBIDDEN_KNOWN_GAPS);
+    let closed = check_group(&dir, &expected, GAPS);
     assert_eq!(closed.failed, ["uf05"]);
     assert!(closed.known_gaps.is_empty());
 
@@ -376,7 +400,7 @@ fn absent_known_gap_is_unpublished_until_on_disk() {
     // rejects is not the listed gap.
     std::fs::remove_file(expected.join("uf05-colon-in-value.error")).unwrap();
     std::fs::write(expected.join("uf05-colon-in-value-expected.json"), "{}").unwrap();
-    let other = check_group(&dir, &expected, UNQUOTED_FORBIDDEN_KNOWN_GAPS);
+    let other = check_group(&dir, &expected, GAPS);
     assert_eq!(other.failed, ["uf05"]);
     assert!(other.known_gaps.is_empty());
 }

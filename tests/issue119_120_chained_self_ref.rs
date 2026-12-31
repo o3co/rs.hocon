@@ -156,90 +156,57 @@ r {
 }
 
 // ---- #120 equivalent — value-interior self-reference ----
+//
+// Re-pinned by the window port (o3co/xx.hocon#67, resolution-model at
+// c5c1e15): a self-reference *inside* a list or object entry is not a
+// look-back. Only an entry that is itself a substitution or a concatenation
+// sees the key's earlier values (§3.2 W3); a list or an object entry is
+// resolved forward (W4), so its `${a}` needs the whole key again: a cycle,
+// as in Lightbend and py.hocon main (checked on each document below). The
+// values these tests pinned before were the pre-window fold
+// (`fold_self_ref.rs`), which nested the previous value into the entry.
 
-#[test]
-fn issue120_array_element_chain() {
-    // `a = [${a}, "x"]` repeated — substitution as an array element.
-    let src = r#"
-a = ["init"]
-a = [${a}, "x"]
-a = [${a}, "y"]
-"#;
-    let cfg = hocon::parse(src).expect("parse/resolve");
-    // Expected nesting:
-    //   step 1: a = ["init"]
-    //   step 2: a = [["init"], "x"]
-    //   step 3: a = [[["init"], "x"], "y"]
-    let v = cfg.get_list("a").unwrap();
-    assert_eq!(v.len(), 2, "top-level length");
-    match (&v[0], &v[1]) {
-        (hocon::HoconValue::Array(inner), hocon::HoconValue::Scalar(s)) => {
-            assert_eq!(s.raw, "y");
-            assert_eq!(inner.len(), 2, "inner length");
-            match (&inner[0], &inner[1]) {
-                (hocon::HoconValue::Array(innermost), hocon::HoconValue::Scalar(s)) => {
-                    assert_eq!(s.raw, "x");
-                    assert_eq!(innermost.len(), 1);
-                    if let hocon::HoconValue::Scalar(s) = &innermost[0] {
-                        assert_eq!(s.raw, "init");
-                    } else {
-                        panic!("a[0][0][0]: expected scalar 'init'");
-                    }
-                }
-                _ => panic!("a[0]: unexpected shape"),
-            }
-        }
-        _ => panic!("a: unexpected top-level shape"),
+fn assert_cycle(result: Result<hocon::Config, hocon::HoconError>, what: &str) {
+    match result {
+        Err(hocon::HoconError::Resolve(e)) => assert!(
+            e.message.starts_with("circular substitution: "),
+            "{what}: {}",
+            e.message
+        ),
+        Err(other) => panic!("{what}: expected a cycle error, got {other}"),
+        Ok(_) => panic!("{what}: expected a cycle error, the document loaded"),
     }
 }
 
 #[test]
+fn issue120_array_element_chain() {
+    // `a = [${a}, "x"]` repeated — substitution as an array element.
+    let src = "a = [\"init\"]\na = [${a}, \"x\"]\na = [${a}, \"y\"]\n";
+    assert_cycle(hocon::parse(src), src);
+}
+
+#[test]
 fn issue120_object_field_chain_2() {
-    // `o = { history = ${o}, v = 2 }` over `o = { v = 1 }`. Chain length 2.
-    let src = r#"
-o = { v = 1 }
-o = { history = ${o}, v = 2 }
-"#;
-    let cfg = hocon::parse(src).expect("parse/resolve");
-    assert_eq!(cfg.get_i64("o.v").unwrap(), 2);
-    assert_eq!(cfg.get_i64("o.history.v").unwrap(), 1);
+    let src = "o = { v = 1 }\no = { history = ${o}, v = 2 }\n";
+    assert_cycle(hocon::parse(src), src);
 }
 
 #[test]
 fn issue120_object_field_chain_3() {
-    let src = r#"
-o = { v = 1 }
-o = { history = ${o}, v = 2 }
-o = { history = ${o}, v = 3 }
-"#;
-    let cfg = hocon::parse(src).expect("parse/resolve");
-    assert_eq!(cfg.get_i64("o.v").unwrap(), 3);
-    assert_eq!(cfg.get_i64("o.history.v").unwrap(), 2);
-    assert_eq!(cfg.get_i64("o.history.history.v").unwrap(), 1);
+    let src = "o = { v = 1 }\no = { history = ${o}, v = 2 }\no = { history = ${o}, v = 3 }\n";
+    assert_cycle(hocon::parse(src), src);
 }
 
 #[test]
 fn issue120_object_field_chain_2_retained_key() {
-    let src = r#"
-o = { a = 1, v = 1 }
-o = { history = ${o}, v = 2 }
-"#;
-    let cfg = hocon::parse(src).expect("parse/resolve");
-    assert_eq!(cfg.get_i64("o.a").unwrap(), 1);
-    assert_eq!(cfg.get_i64("o.v").unwrap(), 2);
-    assert_eq!(cfg.get_i64("o.history.a").unwrap(), 1);
-    assert_eq!(cfg.get_i64("o.history.v").unwrap(), 1);
+    let src = "o = { a = 1, v = 1 }\no = { history = ${o}, v = 2 }\n";
+    assert_cycle(hocon::parse(src), src);
 }
 
 #[test]
 fn issue120_nested_path_object_merge() {
-    let src = r#"
-r.s = { v = 1 }
-r.s = { history = ${r.s}, v = 2 }
-"#;
-    let cfg = hocon::parse(src).expect("parse/resolve");
-    assert_eq!(cfg.get_i64("r.s.v").unwrap(), 2);
-    assert_eq!(cfg.get_i64("r.s.history.v").unwrap(), 1);
+    let src = "r.s = { v = 1 }\nr.s = { history = ${r.s}, v = 2 }\n";
+    assert_cycle(hocon::parse(src), src);
 }
 
 #[test]
@@ -251,25 +218,13 @@ fn issue120_include_merge_object_form() {
         r#"o = { history = ${o}, v = 2 }"#,
     )
     .unwrap();
-    let input = format!(
-        r#"o = {{ v = 1 }}
-include "{}/inc.conf""#,
-        dir_str
-    );
-    let cfg = hocon::parse(&input).expect("parse/resolve");
-    assert_eq!(cfg.get_i64("o.v").unwrap(), 2);
-    assert_eq!(cfg.get_i64("o.history.v").unwrap(), 1);
+    let input = format!("o = {{ v = 1 }}\ninclude \"{dir_str}/inc.conf\"");
+    assert_cycle(hocon::parse(&input), &input);
 }
 
 #[test]
 fn issue120_nested_include_merge_under_object() {
-    // Codex review on rs.hocon#119: nested-include-merge under an object —
-    // parent has `r { s = { v = 1 } }`, then a second `r { include "inc.conf" }`
-    // where inc.conf has `s = { history = ${s}, v = 2 }`. After include
-    // relativization the substitution becomes ${r.s}, but the inner deep_merge
-    // happens at the `r` scope and saves the prior under bare key "s". The
-    // resolver navigates root.prior_values["r"], misses the saved prior at the
-    // inner `s` scope, and either errors or returns wrong values.
+    // The include under `r` is relativized: `${s}` becomes `${r.s}` (§7.1).
     let dir = tempdir().unwrap();
     let dir_str = dir.path().display().to_string().replace('\\', "/");
     fs::write(
@@ -277,41 +232,14 @@ fn issue120_nested_include_merge_under_object() {
         r#"s = { history = ${s}, v = 2 }"#,
     )
     .unwrap();
-    let input = format!(
-        r#"r {{ s = {{ v = 1 }} }}
-r {{ include "{}/inc.conf" }}"#,
-        dir_str
-    );
-    let cfg = hocon::parse(&input).expect("parse/resolve");
-    assert_eq!(cfg.get_i64("r.s.v").unwrap(), 2);
-    assert_eq!(cfg.get_i64("r.s.history.v").unwrap(), 1);
+    let input = format!("r {{ s = {{ v = 1 }} }}\nr {{ include \"{dir_str}/inc.conf\" }}");
+    assert_cycle(hocon::parse(&input), &input);
 }
 
 #[test]
 fn issue120_mixed_concat_array_chain() {
-    // step 2 uses concat-substitution (#119 path); step 3 uses array-element
-    // substitution (#120 path).
-    let src = r#"
-a = ["init"]
-a = ${a} ["x"]
-a = [${a}, "y"]
-"#;
-    let cfg = hocon::parse(src).expect("parse/resolve");
-    let v = cfg.get_list("a").unwrap();
-    assert_eq!(v.len(), 2);
-    match (&v[0], &v[1]) {
-        (hocon::HoconValue::Array(inner), hocon::HoconValue::Scalar(s)) => {
-            assert_eq!(s.raw, "y");
-            assert_eq!(inner.len(), 2);
-            if let (hocon::HoconValue::Scalar(s0), hocon::HoconValue::Scalar(s1)) =
-                (&inner[0], &inner[1])
-            {
-                assert_eq!(s0.raw, "init");
-                assert_eq!(s1.raw, "x");
-            } else {
-                panic!("inner shape mismatch");
-            }
-        }
-        _ => panic!("top-level shape mismatch"),
-    }
+    // Step 2 is a concatenation (a look-back, as in #119); step 3 puts the
+    // reference inside a list, which is not one.
+    let src = "a = [\"init\"]\na = ${a} [\"x\"]\na = [${a}, \"y\"]\n";
+    assert_cycle(hocon::parse(src), src);
 }

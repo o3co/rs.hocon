@@ -1,20 +1,30 @@
-use crate::error::ResolveError;
+use crate::error::{ResolveError, ResolveErrorKind};
 use crate::value::HoconValue;
 use std::fs;
 
-use super::structure_builder::StructureBuilder;
-use super::types::{IncludeKey, InternalResolveOptions, ResObj, ResolverValue};
-use super::utils::deep_merge_res_obj_into;
+use super::types::{IncludeKey, InternalResolveOptions};
 
-pub(crate) fn load_include(
+/// What an include reads: a parsed HOCON (or JSON) document with the
+/// options its own includes resolve against, or a `.properties` file's
+/// values. The include loader finds, reads and parses; the structure builder
+/// turns a source into its tree.
+pub(crate) enum Source {
+    Ast(crate::parser::AstNode, Box<InternalResolveOptions>),
+    Properties(indexmap::IndexMap<String, HoconValue>),
+}
+
+/// The sources an `include` reads, in the order they merge (a later one
+/// on top): one file, or for a path without an extension each of its
+/// `.properties`, `.json` and `.conf` that exists. None for a missing
+/// optional include.
+pub(crate) fn load_include_sources(
     include_path: &str,
     required: bool,
     is_file: bool,
     line: usize,
     col: usize,
     opts: &InternalResolveOptions,
-    _path_prefix: &[String],
-) -> Result<ResObj, ResolveError> {
+) -> Result<Vec<Source>, ResolveError> {
     // file() includes resolve relative to CWD (or as absolute), NOT relative
     // to the including file's directory.  Bare includes use the including
     // file's base_dir (falling back to CWD when there is none).
@@ -34,17 +44,18 @@ pub(crate) fn load_include(
     if has_extension {
         // Exact path: try only this candidate, silently ignore if file not found (unless required)
         return match load_single_include(&abs_path, opts) {
-            Ok(obj) => Ok(obj),
+            Ok(src) => Ok(vec![src]),
             Err(_) if !abs_path.exists() => {
                 if required {
                     return Err(ResolveError {
+                        kind: ResolveErrorKind::Other,
                         message: format!("required include file not found: {}", abs_path.display()),
                         path: abs_path.display().to_string(),
                         line,
                         col,
                     });
                 }
-                Ok(ResObj::new())
+                Ok(Vec::new())
             }
             Err(e) => Err(e),
         };
@@ -52,26 +63,11 @@ pub(crate) fn load_include(
 
     // No extension: probe and merge in .properties, .json, .conf order; later merges win, so .conf has highest precedence
     let extensions = ["properties", "json", "conf"];
-    let mut merged = ResObj::new();
-    let mut found_any = false;
+    let mut found = Vec::new();
     for ext in &extensions {
         let candidate = abs_path.with_extension(ext);
         match load_single_include(&candidate, opts) {
-            Ok(obj) => {
-                found_any = true;
-                // Extension-probe merge: substitutions inside an included file
-                // are still file-local at this stage (relativization happens at
-                // the caller side after the file group merges complete). Pass
-                // empty prefix so fold uses bare-leaf keys.
-                deep_merge_res_obj_into(&mut merged, obj, &[]).map_err(|mut e| {
-                    // A merge error has no position of its own.
-                    if e.line == 0 {
-                        e.line = line;
-                        e.col = col;
-                    }
-                    e
-                })?;
-            }
+            Ok(src) => found.push(src),
             Err(e) => {
                 if candidate.exists() {
                     // File exists but parsing failed — propagate the error
@@ -82,10 +78,11 @@ pub(crate) fn load_include(
         }
     }
 
-    if found_any {
-        Ok(merged)
+    if !found.is_empty() {
+        Ok(found)
     } else if required {
         Err(ResolveError {
+            kind: ResolveErrorKind::Other,
             message: format!("required include file not found: {}", abs_path.display()),
             path: abs_path.display().to_string(),
             line,
@@ -93,18 +90,37 @@ pub(crate) fn load_include(
         })
     } else {
         // Missing includes silently ignored per HOCON spec
-        Ok(ResObj::new())
+        Ok(Vec::new())
+    }
+}
+
+/// The path that identifies an included file in the include stack: its real
+/// directory plus the file name as written, so that a cycle through `..`
+/// (`sub/../sub/b.conf`) or a linked directory meets the same entry again.
+/// The file name is not followed if it is a link: a linked file resolves its
+/// own includes against the directory the link is in, so it can end where the
+/// file it points to does not. A chain always ends, because there are only so
+/// many real directories and names.
+fn include_identity(candidate: &std::path::Path) -> std::path::PathBuf {
+    let (Some(dir), Some(name)) = (candidate.parent(), candidate.file_name()) else {
+        return candidate.to_path_buf();
+    };
+    match fs::canonicalize(dir) {
+        Ok(dir) => dir.join(name),
+        // No such directory: reading the file fails right after.
+        Err(_) => candidate.to_path_buf(),
     }
 }
 
 fn load_single_include(
     candidate: &std::path::Path,
     opts: &InternalResolveOptions,
-) -> Result<ResObj, ResolveError> {
+) -> Result<Source, ResolveError> {
     // Circular include detection — check against IncludeKey::Path entries
-    let candidate_key = IncludeKey::Path(candidate.to_path_buf());
+    let candidate_key = IncludeKey::Path(include_identity(candidate));
     if opts.include_stack.contains(&candidate_key) {
         return Err(ResolveError {
+            kind: ResolveErrorKind::Other,
             message: format!("circular include: {}", candidate.display()),
             path: candidate.display().to_string(),
             line: 0,
@@ -113,6 +129,7 @@ fn load_single_include(
     }
 
     let content = fs::read_to_string(candidate).map_err(|e| ResolveError {
+        kind: ResolveErrorKind::Other,
         message: format!("failed to read {}: {}", candidate.display(), e),
         path: candidate.display().to_string(),
         line: 0,
@@ -122,22 +139,20 @@ fn load_single_include(
     // Handle .properties files specially
     if candidate.extension().and_then(|e| e.to_str()) == Some("properties") {
         let hv = crate::properties::properties_to_hocon(&content).map_err(|e| ResolveError {
+            kind: ResolveErrorKind::Other,
             message: format!("failed to parse {}: {}", candidate.display(), e),
             path: candidate.display().to_string(),
             line: 0,
             col: 0,
         })?;
         if let HoconValue::Object(fields) = hv {
-            let mut obj = ResObj::new();
-            for (k, v) in fields {
-                obj.fields.insert(k, ResolverValue::Resolved(v));
-            }
-            return Ok(obj);
+            return Ok(Source::Properties(fields));
         }
-        return Ok(ResObj::new());
+        return Ok(Source::Properties(indexmap::IndexMap::new()));
     }
 
     let tokens = crate::lexer::tokenize(&content).map_err(|e| ResolveError {
+        kind: ResolveErrorKind::Other,
         message: e.message,
         path: candidate.display().to_string(),
         line: e.line,
@@ -150,6 +165,7 @@ fn load_single_include(
     // is now simply the rule, uniform with top-level parses (src/lib.rs) and
     // E11 package includes.
     let ast = crate::parser::parse_tokens(&tokens).map_err(|e| ResolveError {
+        kind: ResolveErrorKind::Other,
         message: e.message,
         path: candidate.display().to_string(),
         line: e.line,
@@ -164,6 +180,7 @@ fn load_single_include(
         // The included-source identity lives in `path` (Display prints it);
         // keeping it out of the message avoids the path rendering twice.
         return Err(ResolveError {
+            kind: ResolveErrorKind::Other,
             message: "included file has array at file root — an included file must contain an object, not an array (HOCON.md L993-994)".to_string(),
             path: candidate.display().to_string(),
             line: pos.line,
@@ -182,23 +199,21 @@ fn load_single_include(
         child_opts.package_registry = opts.package_registry.clone();
     }
 
-    StructureBuilder::new(&child_opts).build(ast, &[])
+    Ok(Source::Ast(ast, Box::new(child_opts)))
 }
 
-/// Load a `package(...)` include — E11.
-///
-/// Looks up `(identifier, file)` in the per-parser registry, parses the
-/// registered content, and returns the resolved object. Cycle detection
-/// uses `IncludeKey::Package { identifier, file }` (E11 decision 8).
+/// The source a `package(...)` include reads (E11): the registered content
+/// of `(identifier, file)`, parsed. Cycle detection uses
+/// `IncludeKey::Package { identifier, file }` (E11 decision 8).
 #[cfg(feature = "include-package")]
-pub(crate) fn load_package_include(
+pub(crate) fn load_package_source(
     identifier: &str,
     file: &str,
     required: bool,
     line: usize,
     col: usize,
     opts: &InternalResolveOptions,
-) -> Result<ResObj, ResolveError> {
+) -> Result<Source, ResolveError> {
     // Cycle detection (E11 decision 8)
     let key = IncludeKey::Package {
         identifier: identifier.to_string(),
@@ -206,6 +221,7 @@ pub(crate) fn load_package_include(
     };
     if opts.include_stack.contains(&key) {
         return Err(ResolveError {
+            kind: ResolveErrorKind::Other,
             message: format!("circular package include: ({:?}, {:?})", identifier, file),
             path: format!("package({:?}, {:?})", identifier, file),
             line,
@@ -224,6 +240,7 @@ pub(crate) fn load_package_include(
         None => {
             let _ = required; // required semantics: miss is always an error for package includes
             return Err(ResolveError {
+                kind: ResolveErrorKind::Other,
                 message: format!(
                     "include package not found: ({:?}, {:?}) — was Parser::register_package called?",
                     identifier, file
@@ -239,6 +256,7 @@ pub(crate) fn load_package_include(
     // naturally via `parse_tokens` — same uniform rule as top-level parses and
     // file includes (E11 decision 4 note: empty content is not an error).
     let tokens = crate::lexer::tokenize(content).map_err(|e| ResolveError {
+        kind: ResolveErrorKind::Other,
         message: e.message,
         path: format!("package({:?}, {:?})", identifier, file),
         line: e.line,
@@ -246,6 +264,7 @@ pub(crate) fn load_package_include(
     })?;
 
     let ast = crate::parser::parse_tokens(&tokens).map_err(|e| ResolveError {
+        kind: ResolveErrorKind::Other,
         message: e.message,
         path: format!("package({:?}, {:?})", identifier, file),
         line: e.line,
@@ -257,6 +276,7 @@ pub(crate) fn load_package_include(
     if let crate::parser::AstNode::Array { pos, .. } = &ast {
         // Same as the file-include variant: identity in `path` only.
         return Err(ResolveError {
+            kind: ResolveErrorKind::Other,
             message: "included file has array at file root — an included file must contain an object, not an array (HOCON.md L993-994)".to_string(),
             path: format!("package({:?}, {:?})", identifier, file),
             line: pos.line,
@@ -271,5 +291,5 @@ pub(crate) fn load_package_include(
     child_opts.include_stack = opts.include_stack.clone();
     child_opts.include_stack.push(key);
 
-    StructureBuilder::new(&child_opts).build(ast, &[])
+    Ok(Source::Ast(ast, Box::new(child_opts)))
 }

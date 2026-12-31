@@ -19,12 +19,9 @@ fn build_tree_leaves_substitution_placeholders() {
     let tokens = tokenize("a = ${b}\nb = 1").unwrap();
     let ast = parse_tokens(&tokens).unwrap();
     let tree = build_tree(ast, &base_opts()).unwrap();
-    use hocon::resolver::types::ResolverValue;
-    let val = tree.fields.get("a").expect("expected field a");
     assert!(
-        matches!(val, ResolverValue::Subst(_)),
-        "expected Subst placeholder for a after phase 1, got {:?}",
-        val
+        contains_placeholders(&tree),
+        "expected a substitution placeholder for a after phase 1"
     );
 }
 
@@ -33,12 +30,8 @@ fn resolve_tree_resolves_placeholders() {
     let tokens = tokenize("a = ${b}\nb = 1").unwrap();
     let ast = parse_tokens(&tokens).unwrap();
     let tree = build_tree(ast, &base_opts()).unwrap();
-    let resolved = resolve_tree(tree, &base_opts()).unwrap();
+    let obj = resolve_tree(&tree, &base_opts()).unwrap();
     use hocon::value::{HoconValue, ScalarValue};
-    let obj = match &resolved {
-        HoconValue::Object(m) => m,
-        other => panic!("expected Object, got {:?}", other),
-    };
     assert_eq!(
         obj.get("a"),
         Some(&HoconValue::Scalar(ScalarValue::number("1".into()))),
@@ -60,29 +53,16 @@ fn resolve_tree_allow_unresolved_does_not_error() {
         ..base_opts()
     };
     // With allow_unresolved, resolve_tree must succeed (not Err).
-    resolve_tree(tree, &opts).expect("allow_unresolved must not return Err");
+    resolve_tree(&tree, &opts).expect("allow_unresolved must not return Err");
 }
 
 #[test]
-fn contains_placeholders_true_before_resolve_false_for_concrete() {
-    use hocon::resolver::types::{ResObj, ResolverValue};
-    use hocon::value::{HoconValue, ScalarValue};
-
-    let tokens = tokenize("a = ${b}\nb = 1").unwrap();
+fn contains_placeholders_false_for_a_concrete_document() {
+    let tokens = tokenize("a = 1\nb { c = [2] }").unwrap();
     let ast = parse_tokens(&tokens).unwrap();
     let tree = build_tree(ast, &base_opts()).unwrap();
     assert!(
-        contains_placeholders(&tree),
-        "pre-resolve: must contain placeholders"
-    );
-
-    let mut concrete = ResObj::new();
-    concrete.fields.insert(
-        "x".into(),
-        ResolverValue::Resolved(HoconValue::Scalar(ScalarValue::number("1".into()))),
-    );
-    assert!(
-        !contains_placeholders(&concrete),
-        "fully concrete ResObj must not contain placeholders"
+        !contains_placeholders(&tree),
+        "a substitution-free document must not contain placeholders"
     );
 }

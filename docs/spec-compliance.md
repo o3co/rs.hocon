@@ -157,8 +157,8 @@ same item descriptions verbatim.
 ## S8. Unquoted strings
 
 - **S8.1** Forbidden characters rejected (``$ " { } [ ] : = , + # ` ^ ? ! @ * & \``) and whitespace — §Unquoted strings (L245)
-  tests: tests/integration_test.rs:449 (unquoted_forbids_spec_special_chars); tests/issue68_path_empty_segment.rs (backtick, value/key/mid-token + quoted-string guard); tests/testdata/hocon/unquoted-forbidden/uf01–uf04 (fixtures)
-  status: ✅ (backtick was accepted until xx.hocon#68 — the ✅ predating that fix was unverified for this member of the forbidden set)
+  tests: tests/integration_test.rs:449 (unquoted_forbids_spec_special_chars); tests/issue68_path_empty_segment.rs (backtick, value/key/mid-token + quoted-string guard); tests/testdata/hocon/unquoted-forbidden/ (fixtures)
+  status: ✅ (`:` / `=` after a value were read as text until rs.hocon#212; backtick was accepted until xx.hocon#68 — the ✅ predating that fix was unverified for this member of the forbidden set)
 - **S8.2** `//` inside an unquoted string starts a comment — §Unquoted strings (L248)
   tests: src/lexer.rs:965 (skips_slash_comments_keeps_newline)
   status: ✅
