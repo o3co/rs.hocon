@@ -306,6 +306,11 @@ fn plus_and_number_lex_match_lightbend() {
 
     // A number key written against `+=`: the greedy run takes the `+`.
     assert!(parse("1 = [1]\n1+= 2").is_err(), "1+= 2 must be rejected");
+    // A '-' starts such a run too, with or without a number after it (rs.hocon#208).
+    assert!(parse("-+= 2").is_err(), "-+= 2 must be rejected");
+    assert!(parse("-e+= 2").is_err(), "-e+= 2 must be rejected");
+    assert!(parse("- += 2").is_ok(), "- += 2 must be accepted");
+    assert!(parse("-x+= 2").is_ok(), "-x+= 2 must be accepted");
     // A '-' still starts a number run, so `-.5+` is a run with '+' that is
     // not a number, even though `-.5` alone is text (xx.hocon#140).
     assert!(

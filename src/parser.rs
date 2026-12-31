@@ -353,12 +353,16 @@ impl<'a> Parser<'a> {
                     // E8 step 4: a key that is all number-lex characters,
                     // written right against `+=` (`1+= 2`), has its `+`
                     // swallowed by the greedy number run (`1+`), which is not
-                    // a number — an error in Lightbend. `1 += 2` is fine.
+                    // a number — an error in Lightbend. `1 += 2` is fine. A
+                    // digit or `-` starts number-lex, whether or not a number
+                    // follows (`-+= 2`, `-e+= 2`).
                     if self.peek_preceding_whitespace().is_empty() {
                         if let Some(prev) = self.pos.checked_sub(1).and_then(|i| self.tokens.get(i))
                         {
                             if prev.kind == TokenKind::Unquoted
-                                && starts_like_number(&prev.value)
+                                && prev
+                                    .value
+                                    .starts_with(|c: char| c == '-' || c.is_ascii_digit())
                                 && prev
                                     .value
                                     .chars()
@@ -1085,13 +1089,16 @@ impl<'a> Parser<'a> {
                         separator: false,
                     }
                 }
+                // S8.1: outside quotes `:` and `=` never belong to a value.
                 TokenKind::Colon | TokenKind::Equals if !parts.is_empty() => {
                     let (_, val, line, col) = self.advance_get();
-                    AstNode::Scalar {
-                        value: ScalarValue::string(val),
-                        pos: Pos { line, col },
-                        separator: false,
-                    }
+                    return Err(ParseError {
+                        message: format!(
+                            "reserved character '{val}' after a value (quote it to use it as text)"
+                        ),
+                        line,
+                        col,
+                    });
                 }
                 _ => break,
             };
