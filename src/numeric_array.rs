@@ -74,7 +74,7 @@ pub(crate) fn numeric_object_to_array(value: &HoconValue) -> Option<Vec<HoconVal
 /// The pre-filter (character-by-character check equivalent to the regex) MUST
 /// precede any native `parse::<i32>()` call — Rust accepts `"+1"`, `"-0"`,
 /// and `"00"` which are all rejected by this spec.
-fn parse_eligible_key(s: &str) -> Option<i32> {
+pub(crate) fn parse_eligible_key(s: &str) -> Option<i32> {
     if s.is_empty() {
         return None;
     }
