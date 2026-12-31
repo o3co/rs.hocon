@@ -11,11 +11,15 @@
 //! The lazy objects a resolve builds nest as deep too (an object
 //! concatenated onto its own field, N times, is N wrappers deep); their
 //! accessors compute the wrapped objects' answers first, from a work list
-//! ([`super::objects`]), so they do not recurse per level either. What still
-//! recurses on the host stack is a walk over one value's own nesting
-//! (converting a result, dropping it), which the parser bounds: a document
-//! is at most `MAX_DOCUMENT_DEPTH` levels deep, and a key may build on its
-//! own value in a nesting form at most `MAX_SELF_REF_CHAIN_DEPTH` times.
+//! ([`super::objects`]), and are dropped from one, so they do not recurse per
+//! level either. What still recurses on the host stack is a walk over one
+//! value's own nesting (converting a result, dropping it). The parser bounds
+//! two of its sources: a document is at most `MAX_DOCUMENT_DEPTH` levels deep,
+//! and a key may build on its own value in a nesting form at most
+//! `MAX_SELF_REF_CHAIN_DEPTH` times. Nothing bounds the third, a chain of
+//! different keys that each nest the one before (`a1 = [${a0}]`,
+//! `a2 = [${a1}]`, …): the resolution model sets no limit for it
+//! (o3co/xx.hocon#155).
 //!
 //! A caller `.await`s [`Exec::call`] at once: the call pushes the callee, the
 //! caller returns `Pending`, the driver runs the callee to completion, and

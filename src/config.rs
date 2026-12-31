@@ -177,7 +177,10 @@ impl Config {
     /// Precondition: `source.is_resolved()` must be `true`. If not,
     /// returns `Err(HoconError::NotResolved(...))` immediately (E12 decision 10).
     ///
-    /// The filter is RECURSIVE: only paths in receiver's pre-merge shape are kept.
+    /// The filter is RECURSIVE: only paths in receiver's pre-merge shape are
+    /// kept. A key whose last assignment in the receiver is an object keeps
+    /// only the keys written there; a key whose last assignment is anything
+    /// else (a substitution, a concatenation) keeps its whole resolved value.
     ///
     /// With `opts.use_system_environment` (the default), the process
     /// environment is consulted for `${VAR}`. Entries whose name or value is
@@ -205,14 +208,11 @@ impl Config {
             });
         }
 
-        // Snapshot receiver key shape BEFORE merge.
-        let receiver_root_snapshot = self.root.clone();
-
-        let merged =
-            crate::resolver::with_fallback_tree(&self.tree_or_values(), &source.tree_or_values());
+        let receiver = self.tree_or_values();
+        let merged = crate::resolver::with_fallback_tree(&receiver, &source.tree_or_values());
         let mut fields = crate::resolver::resolve_tree(&merged, &self.internal_opts(&opts))?;
         // Recursive filter using receiver's pre-merge shape.
-        filter_hocon_object_by_receiver(&mut fields, &receiver_root_snapshot);
+        keep_receiver_keys(&mut fields, &crate::resolver::key_shape(&receiver));
         let resolved = !crate::resolver::contains_placeholders_in_hocon_map(&fields);
         Ok(Config {
             root: fields,
@@ -814,22 +814,20 @@ fn value_contains_placeholder(value: &HoconValue) -> bool {
     }
 }
 
-/// Recursively retain only keys present in `receiver_shape` (the receiver's
-/// pre-merge key layout). For nested objects, recurse depth-first.
-fn filter_hocon_object_by_receiver(
+/// Keep only the keys the receiver defines (`shape`), at every level where its
+/// value is an object.
+fn keep_receiver_keys(
     resolved: &mut IndexMap<String, HoconValue>,
-    receiver_shape: &IndexMap<String, HoconValue>,
+    shape: &crate::resolver::KeyShape,
 ) {
-    resolved.retain(|k, v| {
-        if !receiver_shape.contains_key(k) {
-            return false;
+    resolved.retain(|k, v| match shape.0.get(k) {
+        None => false,
+        Some(inner) => {
+            if let (HoconValue::Object(fields), Some(inner)) = (v, inner) {
+                keep_receiver_keys(fields, inner);
+            }
+            true
         }
-        if let (HoconValue::Object(inner_res), Some(HoconValue::Object(inner_recv))) =
-            (v, receiver_shape.get(k))
-        {
-            filter_hocon_object_by_receiver(inner_res, inner_recv);
-        }
-        true
     });
 }
 

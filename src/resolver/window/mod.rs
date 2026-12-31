@@ -38,6 +38,7 @@ use crate::value::HoconValue;
 
 use super::types::InternalResolveOptions;
 
+pub(crate) use convert::KeyShape;
 pub(crate) use doc::DObj as Tree;
 
 /// A document's tree, every assignment kept (phase 1).
@@ -80,6 +81,11 @@ pub(crate) fn with_fallback(receiver: &Tree, fallback: &Tree) -> Tree {
 /// A resolved object as a tree (a Config without a tree of its own).
 pub(crate) fn tree_from_values(m: &IndexMap<String, HoconValue>) -> Tree {
     convert::from_hocon_map(m)
+}
+
+/// The keys `tree` defines: what `resolve_with` keeps of a result.
+pub(crate) fn key_shape(tree: &Tree) -> KeyShape {
+    convert::key_shape(tree)
 }
 
 /// A tree not resolved yet as public values, each value that is not

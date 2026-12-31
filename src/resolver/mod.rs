@@ -13,6 +13,7 @@ use crate::value::HoconValue;
 use indexmap::IndexMap;
 
 pub use types::InternalResolveOptions;
+pub(crate) use window::KeyShape;
 
 // ---- Public entry points ----
 
@@ -63,6 +64,11 @@ pub(crate) fn with_fallback_tree(receiver: &Tree, fallback: &Tree) -> Tree {
 /// A resolved object's values as a tree.
 pub(crate) fn tree_from_values(m: &IndexMap<String, HoconValue>) -> Tree {
     Tree(window::tree_from_values(m))
+}
+
+/// The keys `tree` defines: what `resolve_with` keeps of a result.
+pub(crate) fn key_shape(tree: &Tree) -> KeyShape {
+    window::key_shape(&tree.0)
 }
 
 /// A tree as public values, each value not resolved yet a placeholder.

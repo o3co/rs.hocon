@@ -34,6 +34,9 @@ use super::values::{
 /// the prefix length (§10.2 item 6).
 type KeyPrefix = (Rc<RefCell<Vec<String>>>, usize);
 
+/// Key → the layers of an overlay that hold it, top first.
+type LayerIndex = Rc<HashMap<String, Vec<Rc<Obj>>>>;
+
 /// An object's field map, key order kept.
 pub(crate) type Fields = Rc<IndexMap<String, Rc<Slot>>>;
 
@@ -78,10 +81,9 @@ struct Overlay {
     /// §10.2 item 6: the keys of an overlay that an outer one walked first,
     /// as a prefix of the outer list.
     kref: RefCell<Option<KeyPrefix>>,
-    /// §10.2 item 1: for a concatenation's overlay of more than eight
-    /// layers, none of them an overlay, each key's layers (top first), built
-    /// once.
-    index: RefCell<Option<Rc<HashMap<String, Vec<usize>>>>>,
+    /// §10.2 item 1: each key's layers (top first), built once
+    /// ([`Overlay::index_layers`]).
+    index: RefCell<Option<LayerIndex>>,
 }
 
 struct Substituted {
@@ -260,7 +262,10 @@ impl Obj {
                     return f.clone();
                 }
                 // Each key's field is the one get_field folds (§10.2 item 1:
-                // the same entries, the same item 9 skip, the same F2 stop).
+                // the same entries, the same item 9 skip, the same F2 stop),
+                // through an index from keys to layers, so no key is asked of
+                // a layer that does not hold it.
+                o.index_layers();
                 let keys = self.field_keys();
                 let mut out = IndexMap::with_capacity(keys.len());
                 for k in keys.iter() {
@@ -699,6 +704,53 @@ impl Obj {
     }
 }
 
+/// Lazy objects wrap each other as deep as a chain of concatenations is long
+/// (see the accessors above), so the objects an object wraps are let go from
+/// a work list too, not one native frame per level.
+impl Drop for Obj {
+    fn drop(&mut self) {
+        let mut todo: Vec<Rc<Obj>> = Vec::new();
+        self.take_wrapped(&mut todo);
+        while let Some(o) = todo.pop() {
+            if let Some(mut o) = Rc::into_inner(o) {
+                o.take_wrapped(&mut todo);
+            }
+        }
+    }
+}
+
+impl Obj {
+    /// Move the wrapped objects that would be dropped with this one to `out`.
+    fn take_wrapped(&mut self, out: &mut Vec<Rc<Obj>>) {
+        match &mut self.kind {
+            Kind::Plain { .. } => return,
+            Kind::Overlay(o) => {
+                *o.index.get_mut() = None; // it shares the layers
+                out.extend(o.layers.get_mut().drain(..));
+                return;
+            }
+            Kind::Patch { base, .. } | Kind::Substituted(Substituted { base, .. }) => {
+                if Rc::strong_count(base) > 1 {
+                    return;
+                }
+            }
+        }
+        let empty = Kind::Plain {
+            fields: Rc::default(),
+            flag: false,
+        };
+        if let Kind::Patch { base, .. } | Kind::Substituted(Substituted { base, .. }) =
+            std::mem::replace(&mut self.kind, empty)
+        {
+            out.push(base);
+        }
+    }
+}
+
+/// An overlay of at most this many layers is scanned key by key instead of
+/// indexed (§10.2 item 1).
+const INDEX_ABOVE: usize = 8;
+
 /// An overlay, or a §5.5 wrapper or a patch over one.
 fn wraps_overlay(o: &Rc<Obj>) -> bool {
     let mut o = o.clone();
@@ -797,31 +849,37 @@ fn warm(this: &Obj, ask: Ask) {
 }
 
 impl Overlay {
-    /// §10.2 item 1: the key index of a concatenation's overlay, built once,
-    /// when it has more than eight layers and none of them is an overlay
-    /// (also under a §5.5 wrapper or a patch); otherwise None, and the
-    /// layers are scanned. A layer holds a key exactly when the key is in
-    /// its key list.
-    fn key_index(&self) -> Option<Rc<HashMap<String, Vec<usize>>>> {
-        if !self.chain.get() {
-            return None;
+    /// §10.2 item 1: build the key index, once, when this overlay has more
+    /// than eight layers (fewer are scanned: a constant per key) and none of
+    /// them is an overlay, also under a §5.5 wrapper or a patch (listing
+    /// nested overlays one by one walks what they share again). A layer holds
+    /// a key exactly when the key is in its key list. Theoretically the index
+    /// costs the sum of the layers' key counts, and so does the field map
+    /// built through it.
+    fn index_layers(&self) {
+        let layers = self.layers.borrow();
+        if self.index.borrow().is_some()
+            || layers.len() <= INDEX_ABOVE
+            || layers.iter().any(wraps_overlay)
+        {
+            return;
         }
-        if let Some(idx) = self.index.borrow().as_ref() {
-            return Some(idx.clone());
-        }
-        let layers: Vec<Rc<Obj>> = self.layers.borrow().iter().cloned().collect();
-        if layers.len() <= 8 || layers.iter().any(|l| wraps_overlay(l)) {
-            return None;
-        }
-        let mut idx: HashMap<String, Vec<usize>> = HashMap::new();
-        for (i, layer) in layers.iter().enumerate() {
+        let mut idx: HashMap<String, Vec<Rc<Obj>>> = HashMap::new();
+        for layer in layers.iter() {
             for k in layer.field_keys().iter() {
-                idx.entry(k.clone()).or_default().push(i);
+                idx.entry(k.clone()).or_default().push(layer.clone());
             }
         }
-        let idx = Rc::new(idx);
-        *self.index.borrow_mut() = Some(idx.clone());
-        Some(idx)
+        *self.index.borrow_mut() = Some(Rc::new(idx));
+    }
+
+    /// The layers to ask for key `k`, top first: those that hold it when the
+    /// index is built, else all of them.
+    fn layers_for(&self, k: &str) -> Vec<Rc<Obj>> {
+        match self.index.borrow().as_ref() {
+            Some(idx) => idx.get(k).cloned().unwrap_or_default(),
+            None => self.layers.borrow().iter().cloned().collect(),
+        }
     }
 
     /// Key `k`'s field, kept once computed. `layer_field` gives a layer's
@@ -834,25 +892,20 @@ impl Overlay {
         if let Some(hit) = self.cache.borrow().get(k) {
             return Ok(hit.clone());
         }
-        let layers: Vec<Rc<Obj>> = self.layers.borrow().iter().cloned().collect();
+        if self.chain.get() {
+            // A concatenation's overlay is complete when it is first read; a
+            // walk's may still grow, so only its field map builds the index.
+            self.index_layers();
+        }
+        let layers = self.layers_for(k);
         let r = if self.chain.get() {
             // §1.3 rule 1, §10.2 item 1: the layers are the objects one
             // concatenation joined, top first, and each join folds the new
             // object over the result so far: the slots down to the first
             // layer whose own stack ignores fallbacks (F2), folded bottom up,
             // item 9's skip judged against the joining object's entries only.
-            // Through the key's index when the overlay has one: only the
-            // layers that hold the key are asked (theoretically, the map of
-            // such an overlay costs the sum of its layers' key counts).
-            let holding: Vec<Rc<Obj>> = match self.key_index() {
-                Some(idx) => idx
-                    .get(k)
-                    .map(|is| is.iter().map(|i| layers[*i].clone()).collect())
-                    .unwrap_or_default(),
-                None => layers.clone(),
-            };
             let mut found: Vec<Rc<Slot>> = Vec::new();
-            for layer in &holding {
+            for layer in &layers {
                 if let Some(f) = layer_field(layer)? {
                     let stop = stack_ignores_fallbacks(&f.stack);
                     found.push(f);

@@ -76,3 +76,30 @@ fn nested_keys_do_not_leak_from_source() {
     );
     assert!(!out.has("y"));
 }
+
+/// The result has the keys written in the receiver's last assignment when it
+/// is an object, also over a substitution (rs#233 review); a substitution on
+/// top keeps everything it brings in. Unspecified in the resolution model
+/// (§8.4); this is what py.hocon and ts.hocon do.
+#[test]
+fn an_object_over_a_substitution_keeps_its_own_keys() {
+    let resolve = |receiver: &str, source: &str| {
+        let deferred = ParseOptions::defaults().with_resolve_substitutions(false);
+        hocon::parse_string_with_options(receiver, deferred)
+            .unwrap()
+            .resolve_with(&hocon::parse(source).unwrap(), ResolveOptions::defaults())
+            .unwrap()
+    };
+    let out = resolve("a = ${u}\na = {x = 1}", "u = {}\na = {y = 2}");
+    assert_eq!(out.get_config("a").unwrap().keys(), ["x"]);
+    let out = resolve(
+        "p.a = ${u}\np.a = {x = 1}",
+        "u = {}\np = {a = {y = 2}, q = 3}",
+    );
+    assert_eq!(out.keys(), ["p"]);
+    assert_eq!(out.get_config("p").unwrap().keys(), ["a"]);
+    assert_eq!(out.get_config("p.a").unwrap().keys(), ["x"]);
+
+    let out = resolve("a = {x = 1}\na = ${u}", "u = {z = 3}");
+    assert_eq!(out.get_config("a").unwrap().keys(), ["x", "z"]);
+}

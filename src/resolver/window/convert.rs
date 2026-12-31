@@ -96,6 +96,30 @@ fn from_hocon(v: &crate::value::HoconValue) -> DVal {
     }
 }
 
+// ------------------------------------------------------------- key shape
+
+/// The keys a tree defines, for `resolve_with` (E12 decision 9), as py.hocon
+/// and ts.hocon read them: a key whose top assignment is an object is walked
+/// into; any other key (`None`) keeps its whole resolved value.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct KeyShape(pub(crate) IndexMap<String, Option<KeyShape>>);
+
+pub(crate) fn key_shape(o: &DObj) -> KeyShape {
+    KeyShape(
+        o.fields
+            .iter()
+            .map(|(k, s)| {
+                // The document keeps a stack bottom first.
+                let shape = match s.stack.last() {
+                    Some(DVal::Obj(top)) => Some(key_shape(top)),
+                    _ => None,
+                };
+                (k.clone(), shape)
+            })
+            .collect(),
+    )
+}
+
 // ------------------------------------------------------------- results
 
 /// A resolved object's fields as public values. Under `allow_unresolved` a

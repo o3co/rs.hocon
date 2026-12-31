@@ -137,14 +137,17 @@ fn deferred(src: &str) -> hocon::Config {
 
 #[test]
 fn a_collection_getter_reads_a_resolved_child_through_a_kept_stack() {
-    // `a` keeps `${missing}` under its object; `xs` ignores fallbacks and is
-    // resolved, so the peek reads it, for collection getters as for scalars.
-    let cfg = deferred("a = ${missing}\na = {xs = [1], o = {k = 2}}\n")
+    // `a` keeps `${missing}` under its object. `xs` (a resolved list) and `f`
+    // (an object over a scalar) ignore fallbacks, so the peek reads them, for
+    // collection getters as for scalars. `o` does not: `${missing}` may still
+    // add keys to it.
+    let cfg = deferred("a = ${missing}\na = {xs = [1], f = 0, f = {k = 2}, o = {k = 2}}\n")
         .resolve(hocon::ResolveOptions::defaults().with_allow_unresolved(true))
         .unwrap();
     assert!(!cfg.is_resolved());
     assert_eq!(cfg.get_list("a.xs").unwrap().len(), 1);
-    assert_eq!(cfg.get_config("a.o").unwrap().get_i64("k").unwrap(), 2);
+    assert_eq!(cfg.get_config("a.f").unwrap().get_i64("k").unwrap(), 2);
+    assert!(cfg.get_config("a.o").unwrap_err().is_not_resolved());
     // A scalar getter on a list or an object is still a type error.
     assert!(cfg
         .get_string("a.xs")
