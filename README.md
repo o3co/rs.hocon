@@ -537,7 +537,7 @@ Verified against [`hocon`](https://github.com/mockersf/hocon.rs) (mockersf) **v0
 | `+=` append | ✅ | ✅ |
 | Serde deserialization | ✅ | ✅ |
 | Env variable fallback | ✅ | ✅ (can be turned off with `no_system()`) |
-| Circular include detection | ⚠️ (cycles through `..` paths are not detected — [#192](https://github.com/o3co/rs.hocon/issues/192)) | ⚠️ (no cycle detection; file includes stop at a depth limit, 10 by default) |
+| Circular include detection | ✅ | ⚠️ (no cycle detection; file includes stop at a depth limit, 10 by default) |
 | Loading several sources into one config | ✅ (unresolved parse + `with_fallback` + `resolve`) | ✅ (`HoconLoader` chains `load_str` / `load_file`) |
 | Lenient mode (errors kept as values, document still returned) | ❌ (strict; `allow_unresolved` only leaves unresolved substitutions as placeholders) | ✅ (`Hocon::BadValue`; `strict()` to fail fast) |
 

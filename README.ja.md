@@ -519,7 +519,7 @@ defaults { size = 20 }  # merges: color stays, size updated
 | `+=` 追記 | ✅ | ✅ |
 | Serde デシリアライゼーション | ✅ | ✅ |
 | 環境変数へのフォールバック | ✅ | ✅（`no_system()` で無効化できる） |
-| 循環 include の検出 | ⚠️（`..` を経由する循環は検出しない — [#192](https://github.com/o3co/rs.hocon/issues/192)） | ⚠️（循環は検出しない。ファイルの include は深さ上限で止まる。上限のデフォルトは 10） |
+| 循環 include の検出 | ✅ | ⚠️（循環は検出しない。ファイルの include は深さ上限で止まる。上限のデフォルトは 10） |
 | 複数のソースを 1 つの config に読み込む | ✅（未解決のまま parse + `with_fallback` + `resolve`） | ✅（`HoconLoader` で `load_str` / `load_file` をつなげる） |
 | 寛容モード（エラーを値として残し、ドキュメントは返す） | ❌（厳格のみ。`allow_unresolved` は未解決の変数参照をプレースホルダのまま残すだけ） | ✅（`Hocon::BadValue`。`strict()` で最初のエラーで止める） |
 
