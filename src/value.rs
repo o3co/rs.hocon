@@ -8,10 +8,76 @@ use indexmap::IndexMap;
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlaceholderValue {
-    /// The dot-separated substitution path (e.g. `"db.host"`).
+    /// The dot-separated substitution path (e.g. `"db.host"`), or
+    /// `"<concat>"` / `"<merge>"` when this stands for a concatenation or a
+    /// merge kept unresolved.
     pub(crate) path: String,
     /// Whether this was an optional substitution (`${?x}` vs `${x}`).
     pub(crate) optional: bool,
+    /// What is kept here, entry by entry, top first: one value, or every
+    /// entry of a field that kept several (resolution-model §8.2). The
+    /// getters walk it (Lightbend's peek through a delayed merge).
+    pub(crate) kept: Vec<Kept>,
+}
+
+/// A value kept unresolved under `allow_unresolved`, or not resolved yet, as
+/// the getters see it (resolution-model §8.2; xx.hocon fixture-conventions
+/// "Getter assertions"). It keeps what the value was written as, so that a
+/// `Config` built from values (`get_config`) can still be resolved.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Kept {
+    /// `quoted` is false for a string written unquoted.
+    Scalar {
+        value: ScalarValue,
+        quoted: bool,
+    },
+    List(Vec<Kept>),
+    /// An object: each field's stack, top first, and whether it ignores
+    /// fallbacks (§1.2).
+    Obj {
+        fields: IndexMap<String, Vec<Kept>>,
+        flag: bool,
+    },
+    /// `path` is the full path; `prefix_len` counts the segments an include
+    /// added to it; `at` is its line and column.
+    Subst {
+        path: Vec<String>,
+        optional: bool,
+        prefix_len: usize,
+        list_suffix: bool,
+        at: (usize, usize),
+    },
+    /// A concatenation, its pieces not joined, and its line and column.
+    Concat {
+        pieces: Vec<Kept>,
+        at: (usize, usize),
+    },
+    /// A merge stack kept as a value of its own, top first.
+    Merge(Vec<Kept>),
+}
+
+impl Kept {
+    /// §1.2: no substitution, concatenation or kept merge inside.
+    pub(crate) fn is_resolved(&self) -> bool {
+        match self {
+            Kept::Scalar { .. } => true,
+            Kept::List(items) => items.iter().all(Kept::is_resolved),
+            Kept::Obj { fields, .. } => fields
+                .values()
+                .all(|st| st.len() == 1 && st[0].is_resolved()),
+            _ => false,
+        }
+    }
+
+    /// §1.2 ignoresFallbacks.
+    pub(crate) fn ignores_fallbacks(&self) -> bool {
+        match self {
+            Kept::Scalar { .. } => true,
+            Kept::List(_) => self.is_resolved(),
+            Kept::Obj { flag, .. } => *flag,
+            _ => false,
+        }
+    }
 }
 
 #[cfg(feature = "test-support")]
@@ -24,9 +90,9 @@ impl PlaceholderValue {
     /// result resolved with `allow_unresolved`.
     #[doc(hidden)]
     pub fn substitution(&self) -> Option<(&str, bool)> {
-        match self.path.as_str() {
-            "<concat>" | "<unresolved-concat>" => None,
-            path => Some((path, self.optional)),
+        match self.kept.as_slice() {
+            [Kept::Subst { optional, .. }] => Some((&self.path, *optional)),
+            _ => None,
         }
     }
 }
