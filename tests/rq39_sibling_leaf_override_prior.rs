@@ -51,16 +51,16 @@ fn rq39_all_dotted() {
 
 #[test]
 fn rq39_set_variable_wins_over_the_default() {
-    // PATH is set wherever the tests run.
+    // Cargo sets CARGO_MANIFEST_DIR for the tests it runs.
     let cfg = hocon::parse(
         "db { host = localhost, port = 5432 }\n\
-         db.host = ${?PATH}\n\
+         db.host = ${?CARGO_MANIFEST_DIR}\n\
          db.port = ${?RQ39_UNSET_PORT}\n",
     )
     .unwrap();
     assert_eq!(
         cfg.get_string("db.host").unwrap(),
-        std::env::var("PATH").unwrap()
+        std::env::var("CARGO_MANIFEST_DIR").unwrap()
     );
     assert_eq!(cfg.get_i64("db.port").unwrap(), 5432);
 }
