@@ -426,6 +426,14 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
     Ok(tokens)
 }
 
+/// The value of the four hex digits starting at `chars[at]`, if there are four.
+fn hex4(chars: &[char], at: usize) -> Option<u32> {
+    chars
+        .get(at..at + 4)?
+        .iter()
+        .try_fold(0, |code, c| Some(code * 16 + c.to_digit(16)?))
+}
+
 /// Read the body of a quoted string (opening `"` already consumed).
 /// Returns the decoded string or a ParseError.
 /// `open_line`/`open_col` are the position of the opening `"` for error reporting.
@@ -482,27 +490,28 @@ fn read_quoted_body(
                 'b' => value.push('\u{0008}'),
                 'f' => value.push('\u{000C}'),
                 'u' => {
-                    let hex: String = chars[*pos..].iter().take(4).collect();
-                    if hex.len() < 4 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-                        return Err(ParseError {
-                            message: "invalid unicode escape".into(),
-                            line: open_line,
-                            col: esc_col,
-                        });
+                    let invalid = || ParseError {
+                        message: "invalid unicode escape".into(),
+                        line: open_line,
+                        col: esc_col,
+                    };
+                    let mut code = hex4(chars, *pos).ok_or_else(invalid)?;
+                    let mut len = 4;
+                    // A high surrogate and a directly following `\uXXXX` low
+                    // surrogate are one character, as in JSON. An unpaired
+                    // surrogate is not a `char`, so it is rejected below (S1.2.6).
+                    if (0xD800..=0xDBFF).contains(&code)
+                        && chars.get(*pos + 4) == Some(&'\\')
+                        && chars.get(*pos + 5) == Some(&'u')
+                    {
+                        if let Some(low @ 0xDC00..=0xDFFF) = hex4(chars, *pos + 6) {
+                            code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                            len = 10;
+                        }
                     }
-                    let code = u32::from_str_radix(&hex, 16).map_err(|_| ParseError {
-                        message: "invalid unicode escape".into(),
-                        line: open_line,
-                        col: esc_col,
-                    })?;
-                    let c = char::from_u32(code).ok_or_else(|| ParseError {
-                        message: "invalid unicode escape".into(),
-                        line: open_line,
-                        col: esc_col,
-                    })?;
-                    value.push(c);
-                    *pos += 4;
-                    *col += 4;
+                    value.push(char::from_u32(code).ok_or_else(invalid)?);
+                    *pos += len;
+                    *col += len;
                 }
                 _ => {
                     return Err(ParseError {

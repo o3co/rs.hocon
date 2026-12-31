@@ -113,10 +113,6 @@ enum Outcome {
 /// published: neither a pass nor a failure.
 type Gap = (&'static str, Outcome, &'static str);
 
-const XX134: &str = "o3co/xx.hocon#134: rs.hocon rejects a valid \\uXXXX surrogate-pair escape \
-     in a quoted string (ParseError \"invalid unicode escape\"), so the document fails to parse \
-     before it resolves";
-
 /// §10.3 limit cases that resolve without the limits (rs-C ports them): the
 /// document loads where the limit would stop it.
 const RS_C: &str = rs_c::RS_C_LIMITS;
@@ -125,29 +121,18 @@ use Outcome::{Accepted, Mismatch, NotLimit, Rejected};
 
 /// Known gaps that hold only while the case fails with one particular error:
 /// (`group/id` of a [`KNOWN_GAPS`] entry, a substring its detail must
-/// contain). An outcome alone would accept any error: rv148 (`Rejected`)
-/// would take a resolution-limit error, and rv149 (`NotLimit`) any error
-/// that is not one, under a reason that names a parse error.
-const GAP_DETAILS: &[(&str, &str)] = &[
-    (
-        "resolution-model/rv148",
-        "ParseError at 4:6: invalid unicode escape",
-    ),
-    (
-        "resolution-model/rv149",
-        "ParseError at 4:6: invalid unicode escape",
-    ),
-];
+/// contain). An outcome alone would accept any error: a `Rejected` gap would
+/// take a resolution-limit error, and a `NotLimit` gap any error that is not
+/// one, whatever its reason names.
+const GAP_DETAILS: &[(&str, &str)] = &[];
 
 const KNOWN_GAPS: &[Gap] = &[
     // resolution-model: the §10.3 limits (rs-C). rv140 is not run at all
-    // (common/rs_c.rs); rv142 and rv147 do the work rv141 and rv146 do, which
-    // load under the limits, so they run, and load.
+    // (common/rs_c.rs); rv142, rv147 and rv149 do the work rv141, rv146 and
+    // rv148 do, which load under the limits, so they run, and load.
     ("resolution-model/rv142", Accepted, RS_C),
     ("resolution-model/rv147", Accepted, RS_C),
-    ("resolution-model/rv148", Rejected, XX134),
-    // An o3co-limit case: it must fail with a resolution-limit error.
-    ("resolution-model/rv149", NotLimit, XX134),
+    ("resolution-model/rv149", Accepted, RS_C),
 ];
 
 /// Known gaps whose xx.hocon PR has merged. Each must be on disk as a case

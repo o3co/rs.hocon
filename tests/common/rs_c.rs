@@ -78,6 +78,7 @@ pub const RS_C_SKIPPED: &[(&str, &str)] = &[
 pub const RS_C_GAPS: &[&str] = &[
     "resolution-model/rv142",
     "resolution-model/rv147",
+    "resolution-model/rv149",
     "duplicate_0475",
     "duplicate_0721",
     "duplicate_0745",

@@ -18,10 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   substitution looks back at the part of its own field's stack below it,
   instead of the single saved "prior" value the resolver kept before. rs now
   gives every outcome py.hocon and ts.hocon give on the shared fixtures and
-  the model corpora, apart from the §10.3 limit cases (rs-C, below), two
-  documents with an escaped surrogate pair that rs does not parse yet
-  (xx.hocon#134), and five number getters on padded or fractional strings
-  (dr63–dr66, dr72; xx.hocon#171). Lightbend 1.4.10 is the oracle; where it gives no
+  the model corpora, apart from the §10.3 limit cases (rs-C, below) and five
+  number getters on padded or fractional strings (dr63–dr66, dr72;
+  xx.hocon#171). Lightbend 1.4.10 is the oracle; where it gives no
   deterministic answer, E23 decides (rule 0: a field with one assignment
   makes no look-back; rule 1: a cycle that only an optional closes drops the
   first optional further out than its closing substitution; rule 2: the
@@ -138,6 +137,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the limits are listed and not run (`tests/common/rs_c.rs`).
 
 ### Fixed
+
+- **A `\uXXXX` surrogate-pair escape in a quoted string is now one character
+  ([xx.hocon#134](https://github.com/o3co/xx.hocon/issues/134)).**
+  `"\uD83D\uDE00"` reads as U+1F600, as in Lightbend and JSON, in values,
+  keys, include file names and substitution path elements. It was an `invalid
+  unicode escape` parse error. An unpaired surrogate is still rejected with
+  that error (S1.2.6), since a Rust `String` cannot hold one.
 
 - **A stray `}` at the top level of a document without root braces
   silently dropped the rest of the document
