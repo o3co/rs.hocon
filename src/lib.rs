@@ -114,7 +114,8 @@
 //! - [`HoconError`] -- unified error returned by parse functions (and by
 //!   `from_str` / `from_file`). Wraps:
 //!   - [`ParseError`] -- syntax errors during lexing or parsing (includes line/column).
-//!   - [`ResolveError`] -- substitution resolution failures, cycle detection.
+//!   - [`ResolveError`] -- substitution resolution failures, cycle detection;
+//!     its `kind` ([`ResolveErrorKind`]) tells a resolution limit apart.
 //!   - `std::io::Error` -- file I/O errors (top-level file read; include file errors appear as [`ResolveError`]).
 //!   - [`NotResolvedError`] -- `Config::resolve_with` given a source that is
 //!     not resolved.
@@ -161,7 +162,7 @@ mod render_hocon;
 /// Internal resolver module. Not part of the stable public API.
 ///
 /// This module is `pub` to allow integration tests to access internal types
-/// (`build_tree`, `resolve_tree`, `merge_unresolved`, `ResObj`, etc.).
+/// (`build_tree`, `resolve_tree`, `Tree`, etc.).
 /// All items are subject to change without notice across minor versions.
 #[doc(hidden)]
 pub mod resolver;
@@ -174,7 +175,9 @@ mod value_factory;
 pub mod serde;
 
 pub use config::{Config, Period};
-pub use error::{ConfigError, HoconError, NotResolvedError, ParseError, ResolveError};
+pub use error::{
+    ConfigError, HoconError, NotResolvedError, ParseError, ResolveError, ResolveErrorKind,
+};
 pub use options::{ParseOptions, ResolveOptions};
 pub use value::{HoconValue, ScalarType, ScalarValue};
 pub use value_factory::empty;
@@ -395,7 +398,7 @@ impl Parser {
             }
         } else {
             let tree = resolver::build_tree(ast, &internal_opts)?;
-            Ok(Config::new_from_res_obj(
+            Ok(Config::new_from_tree(
                 tree,
                 opts.base_dir,
                 opts.origin_description,
@@ -498,7 +501,7 @@ pub fn parse_string_with_options(input: &str, opts: ParseOptions) -> Result<Conf
     } else {
         // Deferred path: phase 1 only.
         let tree = resolver::build_tree(ast, &internal_opts)?;
-        Ok(Config::new_from_res_obj(
+        Ok(Config::new_from_tree(
             tree,
             opts.base_dir,
             opts.origin_description,
@@ -599,6 +602,26 @@ pub fn parse_with_env(input: &str, env: &HashMap<String, String>) -> Result<Conf
             col: 1,
         })),
     }
+}
+
+/// Test support for the model-corpora runner (`tests/model_corpora.rs`),
+/// built only with the test-only feature `test-support`: `config` (parsed
+/// unresolved) resolved under `allow_unresolved` with the system environment
+/// off, as the resolver's own result: its kept form in the corpora's encoding
+/// (JSON text, keys in order; README "keptForm") and its written-out weight
+/// (README "keptWeight", xx.hocon resolution-model §10.3). Not part of the
+/// API.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn _kept_for_test(config: &Config) -> Result<(String, i64), HoconError> {
+    let tree = match &config.tree {
+        Some(t) => t.clone(),
+        None => resolver::tree_from_values(&config.root),
+    };
+    let opts = resolver::InternalResolveOptions::new(HashMap::new())
+        .with_allow_unresolved(true)
+        .with_use_system_environment(false);
+    resolver::kept_for_test(&tree, &opts)
 }
 
 /// Internal JSON renderer for use by Layer-2 fixture tests.

@@ -26,11 +26,25 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
+/// What kind of failure a [`ResolveError`] reports.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolveErrorKind {
+    /// Optional substitutions that form a cycle made the resolve do more work,
+    /// or build a larger value, than its limits allow. The document is
+    /// rejected rather than resolved in part.
+    ResolutionLimit,
+    /// Any other resolve error.
+    Other,
+}
+
 /// Error returned when substitution resolution fails (e.g., missing
 /// required substitution, cyclic reference).
 #[non_exhaustive]
 #[derive(Debug, Clone)]
 pub struct ResolveError {
+    /// The kind of failure.
+    pub kind: ResolveErrorKind,
     /// Human-readable description of the error.
     pub message: String,
     /// The substitution path that failed (e.g., `"db.host"`).
@@ -63,6 +77,7 @@ impl ResolveError {
         col: usize,
     ) -> Self {
         ResolveError {
+            kind: ResolveErrorKind::Other,
             message: format!(
                 "value concatenation requires same-kind operands per HOCON S10; \
                  got {} + {}",

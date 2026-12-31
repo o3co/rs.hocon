@@ -1,7 +1,7 @@
 //! Bounds on how deep a config tree may go.
 //!
-//! Two different limits, because two different things can be too deep, and
-//! because Rust leaves us no third option for either.
+//! Three limits, because three different things can be too deep, and because
+//! Rust leaves us no other option for any of them.
 //!
 //! [`MAX_PATH_SEGMENTS`] bounds a *name* that maps to a path — an environment
 //! variable's `__` segments, a Properties file's dotted key. One name produces
@@ -17,6 +17,9 @@
 //! `catch_unwind` contains and which takes the caller's whole process with it.
 //! Refusing before the stack runs out is the only way to give the caller
 //! something to handle.
+//!
+//! [`MAX_VALUE_DEPTH`] bounds what substitutions build out of a document that
+//! is itself within that limit.
 //!
 //! # Why 128
 //!
@@ -53,39 +56,34 @@ pub(crate) const MAX_PATH_SEGMENTS: usize = 64;
 /// this crate caps what the siblings catch, and why the number is 128.
 pub(crate) const MAX_DOCUMENT_DEPTH: usize = 128;
 
-/// Ceiling on how deeply a key's saved previous value may nest while the
-/// resolver builds a chain of self-references (rs#220).
+/// Ceiling on how deep the value of a substitution may nest: objects, lists,
+/// and what is kept unresolved under `allow_unresolved` (rs#220, rs#245).
 ///
-/// Each line that writes a key in terms of its own previous value folds that
-/// value into the new one. The common forms, `a += x` (which is
-/// `a = ${?a} [x]`) and `a = ${a} [x]`, start with the self-reference, and
-/// the fold splices the previous value's pieces in place of it, so those
-/// chains stay one level deep however long they are (when the splice
-/// provably resolves the same way: the chain has a list or object literal, or
-/// the rest of the line is plain text). Every other chain nests one level per
-/// line: the self-reference later in the line (`a = [x] ${?a}`), inside an
-/// object or list (`o = { prev = ${?o} }`, `a = [${?a}, x]`), or first but
-/// with no list or object literal and a substitution after it
-/// (`s = ${?s} ${x}`). The resolver
-/// walks the result recursively, so without a bound enough such lines
-/// exhaust the thread's stack, which in Rust aborts the whole process instead
-/// of returning an error. Each fold is checked first, and one that could go
-/// past this ceiling fails the resolve with a
-/// [`ResolveError`](crate::error::ResolveError) instead, whether the chain is
-/// written in one file or across includes.
+/// Substitutions nest values deeper than any document is written: a key that
+/// builds on its own value (`o = { prev = ${?o} }`, once per line), or a chain
+/// of keys that each hold the one before (`a1 = [${a0}]`, `a2 = [${a1}]`, …).
+/// Resolving keeps its own nesting on the heap, but converting, cloning,
+/// comparing and dropping a value recurse once per level, so a value without
+/// a ceiling could exhaust the thread's stack.
 ///
-/// # Why 1000
+/// It is checked where a substitution's lookup finishes, the one step that
+/// can put a value under another value again and again. Levels are counted on
+/// the way down into nested lookups too, so that most long chains fail before
+/// their levels are built; a chain that reaches itself by a path through a
+/// concatenated object (`o = ${?x} { p = [${?o.p}] }`) is refused by the
+/// first check only. Past the limit the resolve fails with a
+/// [`ResolveError`](crate::error::ResolveError) at a substitution on the
+/// chain. The document's own nesting around the value comes on top. This is a limit of the host's stack, not one of the resolution
+/// model's (§10.3 leaves host depth to each implementation).
 ///
-/// Theoretically: the stack a level costs, times the levels allowed, has to
-/// fit the 2 MiB that Rust gives a spawned thread, with a margin. A level is a
-/// handful of resolver frames (fold, resolve, clone, drop); in a release
-/// build that is about 0.5–1 KiB, which is what the numbers recorded in
-/// rs#220 imply (2,000 nested levels resolved on 2 MiB, 4,000 aborted). So
-/// 1,000 levels theoretically use at most about 1 MiB, half the stack,
-/// leaving the other half for the caller and for the document's own nesting
-/// ([`MAX_DOCUMENT_DEPTH`]). Frames are larger in a debug build, so there the
-/// same chain needs a larger stack.
+/// # Why 256
 ///
-/// A real config does not write one key on top of itself 1,000 times in a
-/// form that nests; appends with `+=` do not count towards the ceiling.
-pub(crate) const MAX_SELF_REF_CHAIN_DEPTH: usize = 1000;
+/// Twice [`MAX_DOCUMENT_DEPTH`], so a value inside 128 levels of a document
+/// makes 384. (That limit counts the braces and brackets of one file; included
+/// files and dotted keys can add more levels, which nothing bounds yet.) On the 2 MiB a spawned thread gets, that
+/// leaves more than 5 KiB for one level. What a level needs depends on the
+/// platform: theoretically about 2 KiB for objects in a debug build on
+/// aarch64 macOS, and more on Windows, where 620 levels overflowed 2 MiB
+/// (over 3.3 KiB each). `tests/issue220_self_ref_chain_depth.rs` runs the
+/// walks over such a value on small threads, so each platform CI has checks it.
+pub(crate) const MAX_VALUE_DEPTH: usize = 256;

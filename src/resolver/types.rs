@@ -1,7 +1,4 @@
-use crate::lexer::Segment;
-use crate::value::HoconValue;
-use indexmap::IndexMap;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 // ---- Include cycle detection key ----
@@ -88,71 +85,3 @@ impl InternalResolveOptions {
 /// Alias kept for backward compat within this crate; resolves to `InternalResolveOptions`.
 #[allow(dead_code)]
 pub type ResolveOptions = InternalResolveOptions;
-
-// ---- Internal placeholder types ----
-
-#[derive(Debug, Clone)]
-pub enum ResolverValue {
-    Resolved(HoconValue),
-    Subst(SubstPlaceholder),
-    Concat(ConcatPlaceholder),
-    Obj(ResObj),
-    UnresolvedArray(Vec<ResolverValue>),
-}
-
-/// Substitution placeholder in the resolver's pre-resolve tree.
-///
-/// `#[non_exhaustive]`: the resolver module is `pub` but `#[doc(hidden)]`
-/// (see lib.rs:130-136) for integration-test access. External consumers
-/// that reach this type via `hocon::resolver::types` do so outside the
-/// stable API contract; `#[non_exhaustive]` formally signals that
-/// additional fields may be added without a major version bump.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct SubstPlaceholder {
-    pub segments: Vec<Segment>,
-    pub optional: bool,
-    /// Internal sentinel used when folding an optional self-reference with no
-    /// prior value. It resolves to undefined without performing a lookup.
-    /// `pub(crate)` because this is purely an internal fold-time marker —
-    /// callers outside the resolver crate have no reason to set it. The
-    /// surrounding `#[non_exhaustive]` keeps that semantic forward-compatible
-    /// (downstream cannot construct the struct via pattern literal anyway).
-    /// (Review #124 Issue 2.)
-    pub(crate) known_absent: bool,
-    /// Propagated from `AstNode::Substitution::list_suffix`; true for `${X[]}` / `${?X[]}`.
-    pub list_suffix: bool,
-    pub line: usize,
-    pub col: usize,
-    pub prefix_len: usize,
-}
-
-#[derive(Debug, Clone)]
-pub struct ConcatPlaceholder {
-    pub nodes: Vec<ResolverValue>,
-    /// Parallel array: true if the corresponding node is a parser-synthesized separator.
-    pub separator_flags: Vec<bool>,
-    /// 1-based line of the concat value in the source file (from AST Concat pos).
-    pub line: usize,
-    /// 1-based column of the concat value in the source file (from AST Concat pos).
-    pub col: usize,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct ResObj {
-    pub fields: IndexMap<String, ResolverValue>,
-    pub prior_values: IndexMap<String, ResolverValue>,
-    /// Keys whose net value in THIS object was established by an explicit
-    /// non-self-referential assignment (`k = [...]`), i.e. a reset rather than
-    /// a `+=`/self-ref append. Used by `deep_merge_res_obj_into` to decide
-    /// whether an included file's `k` chains off the destination's pre-merge
-    /// value (append origin → splice) or replaces it (reset origin → discard).
-    /// See go.hocon#134 (S13b.2 `+=` accumulation across includes).
-    pub reset_keys: HashSet<String>,
-}
-
-impl ResObj {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
