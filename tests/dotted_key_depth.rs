@@ -47,10 +47,10 @@ fn dotted_keys_and_braces_add_up() {
 
 #[test]
 fn append_counts_the_array_it_makes() {
-    // `a += { … }` is an array and an object: two levels.
-    let nested = |n: usize| format!("{}a = 1{}", "a += {".repeat(n), "}".repeat(n));
-    assert!(hocon::parse(&nested(LIMIT / 2 - 1)).is_ok());
-    assert_too_deep(&nested(LIMIT / 2));
+    // The root object, the array `+=` makes, and the objects in it.
+    let nested = |n: usize| format!("a += {}1{}", "{a = ".repeat(n), "}".repeat(n));
+    assert!(hocon::parse(&nested(LIMIT - 2)).is_ok());
+    assert_too_deep(&nested(LIMIT - 1));
 }
 
 #[test]
