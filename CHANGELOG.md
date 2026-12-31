@@ -130,20 +130,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on the thread's stack, in any build profile: `+=` loads at any length, and
   so does `o = ${?o} { k = … }`. What still recurses is a walk over one
   value's own nesting (converting or dropping a result), and that is now
-  limited: **the value of a substitution may nest at most 500 levels**
+  limited: **the value of a substitution may nest at most 256 levels**
   (objects, lists, and what `allow_unresolved` keeps), so that with the 128
-  levels of a document around it, it theoretically fits a 2 MiB thread in a
-  debug build too. Past it the resolve fails with `resolved value nested too
-  deeply: more than 500 levels of objects and lists` at a substitution on
+  levels of a document around it, it fits a 2 MiB thread in a debug build
+  too. Past it the resolve fails with `resolved value nested too
+  deeply: more than 256 levels of objects and lists` at a substitution on
   the chain. This covers a chain of keys that each nest the one before
   (`a1 = [${a0}]`, `a2 = [${a1}]`, …), which had no limit and could abort the
   process ([#245](https://github.com/o3co/rs.hocon/issues/245)); such a
-  chain of more than 500 keys that loaded on a large enough stack is now an
+  chain of more than 256 keys that loaded on a large enough stack is now an
   error. It replaces #228's limit, which counted the lines of one key that
   refer to it anywhere but first, up to 1,000: a key whose value stays flat
   (`a = [x] ${?a}`) now loads at any length, and one that nests
-  (`o = { prev = ${?o} }`) more than 500 levels is an error with the new
-  message (#220,
+  (`o = { prev = ${?o} }`) more than 256 levels is an error with the new
+  message, also where a later object hides some of those levels (#220,
   [#230](https://github.com/o3co/rs.hocon/issues/230)).
 
   **Limits after a cycle break** (resolution-model §10.3). Optional

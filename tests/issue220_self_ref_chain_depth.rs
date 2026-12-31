@@ -9,14 +9,14 @@
 //!   length as long as its value stays flat.
 //! - A value that nests (the self-reference inside an object or a list, or a
 //!   chain of keys that each hold the one before, rs#245) fails with a
-//!   `ResolveError` past `MAX_VALUE_DEPTH` (500) levels.
+//!   `ResolveError` past `MAX_VALUE_DEPTH` (256) levels.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use hocon::HoconError;
 
-const LIMIT: usize = 500;
+const LIMIT: usize = 256;
 
 fn parse(src: &str) -> Result<hocon::Config, HoconError> {
     hocon::parse_with_env(src, &HashMap::new())
@@ -160,12 +160,29 @@ fn too_deep(r: Result<hocon::Config, HoconError>, key: &str, line: usize) {
     }
 }
 
-/// Every walk over a value's own nesting, on this thread.
+/// `f` on a thread with three quarters of the stack a spawned thread gets.
+/// The thread is named, so an overflow says which step it was.
+fn on_small_stack<T: Send>(step: &str, f: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .name(step.to_string())
+            .stack_size(3 * 512 * 1024)
+            .spawn_scoped(s, f)
+            .unwrap()
+            .join()
+            .unwrap()
+    })
+}
+
+/// Every walk over a value's own nesting, each on a small stack.
 fn walk(cfg: &hocon::Config) {
-    let copy = cfg.clone();
-    assert!(copy == *cfg);
-    assert!(!hocon::_render_json_for_test(&copy).is_empty());
-    assert!(!format!("{copy:?}").is_empty());
+    let copy = on_small_stack("clone", || cfg.clone());
+    on_small_stack("compare", || assert!(copy == *cfg));
+    on_small_stack("render", || {
+        assert!(!hocon::_render_json_for_test(cfg).is_empty())
+    });
+    on_small_stack("debug", || assert!(!format!("{cfg:?}").is_empty()));
+    on_small_stack("drop", move || drop(copy));
 }
 
 #[test]
@@ -239,8 +256,8 @@ fn a_chain_of_keys_nests_up_to_the_limit() {
 
 #[test]
 fn the_deepest_value_in_the_deepest_document_is_walked() {
-    // The value of `${k}` at the limit, inside 120 of the document's own
-    // levels, on this 2 MiB thread and in a debug build too.
+    // The value of `${k}` at the limit, inside nearly all the levels the
+    // document may have, with stack to spare in a debug build too.
     for (open, close) in [("[", "]"), ("{ v = ", " }")] {
         let mut src = String::from("k0 = []\n");
         for i in 1..LIMIT {
@@ -249,18 +266,55 @@ fn the_deepest_value_in_the_deepest_document_is_walked() {
         let outer = format!("${{k{}}}", LIMIT - 1);
         src += &format!(
             "out = {}{outer}{}\n",
-            "{ w = ".repeat(120),
-            " }".repeat(120)
+            "{ w = ".repeat(126),
+            " }".repeat(126)
         );
-        let cfg = parse(&src).unwrap();
+        let cfg = on_small_stack("parse", || parse(&src).unwrap());
         walk(&cfg);
-        let sub = cfg.get_config("out").unwrap();
-        let more = hocon::parse("more = 1").unwrap();
-        let merged = sub
-            .with_fallback(&more)
-            .resolve(hocon::ResolveOptions::defaults())
-            .unwrap();
+        let merged = on_small_stack("merge", || {
+            let sub = cfg.get_config("out").unwrap();
+            let more = hocon::parse("more = 1").unwrap();
+            sub.with_fallback(&more)
+                .resolve(hocon::ResolveOptions::defaults())
+                .unwrap()
+        });
         walk(&merged);
+    }
+}
+
+#[test]
+fn the_deepest_kept_value_is_walked() {
+    // The same under `allow_unresolved`: the concatenation with `${unknown}`
+    // keeps the deep value as one of its pieces.
+    for (open, close) in [("[", "]"), ("{ v = ", " }")] {
+        let mut src = String::from("k0 = []\n");
+        for i in 1..LIMIT {
+            src += &format!("k{i} = {open}${{k{}}}{close}\n", i - 1);
+        }
+        src += &format!(
+            "out = {}${{unknown}}${{k{}}}{}\n",
+            "{ w = ".repeat(126),
+            LIMIT - 1,
+            " }".repeat(126)
+        );
+        let partly = |cfg: hocon::Config| {
+            cfg.resolve(hocon::ResolveOptions::defaults().with_allow_unresolved(true))
+                .unwrap()
+        };
+        let cfg = on_small_stack("parse", || {
+            partly(
+                hocon::parse_string_with_options(
+                    &src,
+                    hocon::ParseOptions::defaults().with_resolve_substitutions(false),
+                )
+                .unwrap(),
+            )
+        });
+        assert!(!cfg.is_resolved());
+        walk(&cfg);
+        let more = hocon::parse("more = 1").unwrap();
+        let again = on_small_stack("merge", || partly(cfg.with_fallback(&more)));
+        walk(&again);
     }
 }
 

@@ -220,7 +220,7 @@ fn a_sub_config_cannot_nest_a_key_past_the_depth_limit() {
         hocon::_render_json_for_test(&sub(2).unwrap()),
         r#"{"a":[[0]]}"#
     );
-    // The last line's `${a}` stands for the 501 levels of the lines before.
-    let err = sub(502).expect_err("too deep").to_string();
+    // The last line's `${a}` stands for the 257 levels of the lines before.
+    let err = sub(258).expect_err("too deep").to_string();
     assert!(err.contains("resolved value nested too deeply"), "{err}");
 }

@@ -775,7 +775,7 @@ When parsing untrusted HOCON input, be aware of:
   and it holds on the 2 MiB stack a spawned thread gets.
 - **Value nesting depth:** substitutions can nest a value deeper than any
   document is written (`a1 = [${a0}]`, `a2 = [${a1}]`, …). The value of a
-  substitution is limited to 500 levels, for the same reason.
+  substitution is limited to 256 levels, for the same reason.
 - **Mapped path depth:** an environment variable's `__` segments and a
   `.properties` dotted key are limited to 64 segments, matching ts.hocon and
   py.hocon.

@@ -67,18 +67,23 @@ pub(crate) const MAX_DOCUMENT_DEPTH: usize = 128;
 /// a ceiling could exhaust the thread's stack.
 ///
 /// It is checked where a substitution's lookup finishes, the one step that
-/// can put a value under another value again and again, and on the way down
-/// into nested lookups, so that a long chain fails before its levels are
-/// built. Past it the resolve fails with a
+/// can put a value under another value again and again. Levels are counted on
+/// the way down into nested lookups too, so that most long chains fail before
+/// their levels are built; a chain that reaches itself by a path through a
+/// concatenated object (`o = ${?x} { p = [${?o.p}] }`) is refused by the
+/// first check only. Past the limit the resolve fails with a
 /// [`ResolveError`](crate::error::ResolveError) at a substitution on the
 /// chain. The document's own nesting around the value adds at most its own
 /// levels. This is a limit of the host's stack, not one of the resolution
 /// model's (§10.3 leaves host depth to each implementation).
 ///
-/// # Why 500
+/// # Why 256
 ///
-/// Theoretically, from the frames the walks have: a level of objects takes
-/// about 2 KiB of stack in a debug build, the costliest case. 500 levels, and
-/// the 128 a document may have around them, then use about 1.3 MiB of the
-/// 2 MiB a spawned thread gets; 1,000 would not fit.
-pub(crate) const MAX_VALUE_DEPTH: usize = 500;
+/// Twice what a document may nest, so a value and the 128 levels a document
+/// may have around it make 384. On the 2 MiB a spawned thread gets, that
+/// leaves more than 5 KiB for one level. What a level needs depends on the
+/// platform: theoretically about 2 KiB for objects in a debug build on
+/// aarch64 macOS, and more on Windows, where 620 levels overflowed 2 MiB
+/// (over 3.3 KiB each). `tests/issue220_self_ref_chain_depth.rs` runs every
+/// walk on 1.5 MiB, so the margin is checked on each platform CI has.
+pub(crate) const MAX_VALUE_DEPTH: usize = 256;

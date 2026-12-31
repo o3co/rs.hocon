@@ -102,8 +102,9 @@ struct State {
     /// result answers a restricted request then.
     raw: usize,
     /// The lists and objects entered on the way from the outermost lookup, or
-    /// from the last [`Resolver::find`], to where the resolve is: levels the
-    /// value being built will have.
+    /// from the last [`Resolver::find`], to where the resolve is: the levels
+    /// the value being built will have, unless a merge or a re-entry drops
+    /// some of them.
     nesting: usize,
     /// Every slot a view was given: a view keys a slot by its identity, so
     /// the slot is kept for the whole resolve and its address never reused.
@@ -827,8 +828,9 @@ impl Resolver {
         self.limits.borrow_mut().frame_started(&s)?;
         // A value that will be too deep is refused on the way down, before
         // the levels below are built and merged. (A re-entry could still
-        // abandon some of these levels: a cycle through more lists and
-        // objects than the limit is refused too.)
+        // abandon some of these levels, or an object merged on top hide them:
+        // a chain of lookups through more lists and objects than the limit is
+        // refused too.)
         let around = {
             let mut st = self.st.borrow_mut();
             let around = st.nesting;
