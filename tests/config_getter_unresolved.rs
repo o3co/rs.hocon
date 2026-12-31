@@ -169,3 +169,56 @@ fn a_deferred_list_keeps_its_structure() {
         other => panic!("expected an array, got {other:?}"),
     }
 }
+
+#[test]
+fn a_sub_config_taken_out_before_resolving_can_still_be_resolved() {
+    // `get_config` keeps what each value was written as: a concatenation with
+    // its pieces, a key with every assignment.
+    let resolve = |src: &str, fallback: &str| {
+        let cfg = deferred(src)
+            .get_config("p")
+            .unwrap()
+            .with_fallback(&hocon::parse(fallback).unwrap())
+            .resolve(hocon::ResolveOptions::defaults().with_use_system_environment(false))
+            .unwrap();
+        hocon::_render_json_for_test(&cfg)
+    };
+    assert_eq!(
+        resolve("p { x = ${u} suffix }", "u = ok"),
+        r#"{"u":"ok","x":"ok suffix"}"#
+    );
+    assert_eq!(
+        resolve("p { a = ${u}\n a = {x = 1} }", "u = {y = 2}"),
+        r#"{"a":{"x":1,"y":2},"u":{"y":2}}"#
+    );
+    // `${v} ${w}`: the unquoted space between two objects is dropped.
+    assert_eq!(
+        resolve(
+            "p { o { x = ${v} ${w}, l = [${n}] } }",
+            "v = {a = 1}\nw = {b = 2}\nn = 3"
+        ),
+        r#"{"n":3,"o":{"l":[3],"x":{"a":1,"b":2}},"v":{"a":1},"w":{"b":2}}"#
+    );
+    assert_eq!(
+        resolve("p { x = ${\"k.k\"} }", "\"k.k\" = 1"),
+        r#"{"k.k":1,"x":1}"#
+    );
+}
+
+#[test]
+fn a_sub_config_cannot_nest_a_key_past_the_self_reference_limit() {
+    // Under `p` these refer to the root's `a`; taken out, to their own key.
+    let sub = |n: usize| {
+        let lines = "a = ${?missing} [${a}]\n".repeat(n);
+        deferred(&format!("p {{\na = 0\n{lines}}}"))
+            .get_config("p")
+            .unwrap()
+            .with_fallback(&hocon::parse("").unwrap())
+            .resolve(hocon::ResolveOptions::defaults().with_use_system_environment(false))
+    };
+    assert_eq!(
+        hocon::_render_json_for_test(&sub(2).unwrap()),
+        r#"{"a":[[0]]}"#
+    );
+    assert!(sub(1001).is_err());
+}

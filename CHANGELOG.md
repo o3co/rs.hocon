@@ -113,6 +113,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `{x: 1}`), as in py.hocon and ts.hocon; the resolution model leaves this
   open (§8.4).
 
+  **A sub-config taken out with `get_config` before resolving** keeps its
+  concatenations and every assignment of its keys, so it can be resolved
+  after `with_fallback`: from `p { x = ${u} suffix }`, `p` with a fallback
+  `u = ok` gives `x = "ok suffix"`. Before, `x` stayed an unresolved
+  placeholder in the result, with no error.
+
   **Removed** (doc-hidden internals of `hocon::resolver`): `ResObj` with its
   `prior_values` and `reset_keys`, `ResolverValue`, `SubstPlaceholder`,
   `ConcatPlaceholder` and `merge_unresolved`. `build_tree` now returns a

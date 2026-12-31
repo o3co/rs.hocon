@@ -11,7 +11,7 @@ use indexmap::IndexMap;
 
 use crate::value::{HoconValue, Kept, PlaceholderValue};
 
-use super::doc::{DObj, DSlot, DSubst, DVal};
+use super::doc::{ChainGuard, DConcat, DObj, DSlot, DSubst, DVal};
 use super::key::path_key;
 use super::objects::Obj;
 use super::values::{Concat, Path, Slot, Subst, Val};
@@ -66,32 +66,110 @@ fn load_val(v: &DVal, path: &Path) -> Val {
 /// A resolved public object as a document tree (a resolved `Config` handed
 /// to `with_fallback` / `resolve_with`, a `.properties` include). A string
 /// counts as quoted, as in Lightbend's `fromAnyRef`.
-pub(crate) fn from_hocon_map(m: &IndexMap<String, crate::value::HoconValue>) -> DObj {
+pub(crate) fn from_hocon_map(m: &IndexMap<String, HoconValue>) -> DObj {
+    object_at(m, &[])
+}
+
+/// The object `m` whose own path is `path`.
+fn object_at(m: &IndexMap<String, HoconValue>, path: &[String]) -> DObj {
+    let fields = m
+        .iter()
+        .map(|(k, v)| {
+            let path = child(path, k);
+            let slot = match v {
+                HoconValue::Placeholder(p) => kept_stack(&p.kept, &path),
+                _ => None,
+            };
+            let slot = slot.unwrap_or_else(|| DSlot::one(from_hocon(v, &path), 0));
+            (k.clone(), slot)
+        })
+        .collect();
     DObj {
-        fields: m
-            .iter()
-            .map(|(k, v)| (k.clone(), DSlot::one(from_hocon(v), 0)))
-            .collect(),
+        fields,
         flag: false,
     }
 }
 
-fn from_hocon(v: &crate::value::HoconValue) -> DVal {
-    use crate::value::HoconValue;
+fn child(path: &[String], k: &str) -> Vec<String> {
+    let mut p = path.to_vec();
+    p.push(k.to_string());
+    p
+}
+
+/// A kept stack (top first) of the field at `path` as the document's (bottom
+/// first), or None when a document cannot hold it: a merge kept inside another
+/// value, or more self-references on top of each other than [`ChainGuard`]
+/// allows. They are counted again because `path` starts at another root than
+/// the one the values were written under.
+fn kept_stack(kept: &[Kept], path: &[String]) -> Option<DSlot> {
+    let stack: Option<Vec<DVal>> = kept.iter().rev().map(|k| from_kept(k, path)).collect();
+    let stack = stack.filter(|s| !s.is_empty())?;
+    let chain = stack.iter().map(|v| ChainGuard::nests(v, path)).sum();
+    ChainGuard::check(chain, path, (0, 0)).ok()?;
+    Some(DSlot { stack, chain })
+}
+
+fn from_kept(k: &Kept, path: &[String]) -> Option<DVal> {
+    let list = |ks: &[Kept]| {
+        ks.iter()
+            .map(|k| from_kept(k, path))
+            .collect::<Option<Vec<_>>>()
+    };
+    Some(match k {
+        Kept::Scalar { value, quoted } => DVal::scalar(value.clone(), *quoted),
+        Kept::List(items) => DVal::List(list(items)?),
+        Kept::Obj { fields, flag } => DVal::Obj(DObj {
+            fields: fields
+                .iter()
+                .map(|(k, st)| Some((k.clone(), kept_stack(st, &child(path, k))?)))
+                .collect::<Option<_>>()?,
+            flag: *flag,
+        }),
+        Kept::Subst {
+            path,
+            optional,
+            prefix_len,
+            list_suffix,
+            at,
+        } => DVal::Subst(DSubst {
+            path: path.clone(),
+            optional: *optional,
+            prefix_len: *prefix_len,
+            list_suffix: *list_suffix,
+            line: at.0,
+            col: at.1,
+        }),
+        Kept::Concat { pieces, at } => DVal::Concat(DConcat {
+            pieces: list(pieces)?,
+            fpath: path.to_vec(),
+            line: at.0,
+            col: at.1,
+        }),
+        Kept::Merge(_) => return None,
+    })
+}
+
+fn from_hocon(v: &HoconValue, path: &[String]) -> DVal {
     match v {
-        HoconValue::Object(m) => DVal::Obj(from_hocon_map(m)),
-        HoconValue::Array(items) => DVal::List(items.iter().map(from_hocon).collect()),
+        HoconValue::Object(m) => DVal::Obj(object_at(m, path)),
+        HoconValue::Array(items) => DVal::List(items.iter().map(|v| from_hocon(v, path)).collect()),
         HoconValue::Scalar(s) => DVal::scalar(s.clone(), true),
-        // A placeholder of a Config that keeps its own tree is never read
-        // here (that tree is merged instead); one made by hand stands for
-        // its substitution.
-        HoconValue::Placeholder(p) => DVal::Subst(DSubst {
-            path: p.path.split('.').map(str::to_string).collect(),
-            optional: p.optional,
-            prefix_len: 0,
-            list_suffix: false,
-            line: 0,
-            col: 0,
+        // Not the placeholder of a Config that keeps its own tree (that tree
+        // is merged instead), but of one built from values (`get_config`).
+        HoconValue::Placeholder(p) => match p.kept.as_slice() {
+            [one] => from_kept(one, path),
+            _ => None,
+        }
+        .unwrap_or_else(|| {
+            // Not writable in a document: never defined, so resolving says so.
+            DVal::Subst(DSubst {
+                path: vec![p.path.clone()],
+                optional: false,
+                prefix_len: 0,
+                list_suffix: false,
+                line: 0,
+                col: 0,
+            })
         }),
     }
 }
@@ -122,6 +200,20 @@ pub(crate) fn key_shape(o: &DObj) -> KeyShape {
 
 // ------------------------------------------------------------- results
 
+/// A placeholder for `kept` (a stack, top first).
+fn placeholder(kept: Vec<Kept>) -> PlaceholderValue {
+    let (path, optional) = match kept.as_slice() {
+        [Kept::Subst { path, optional, .. }] => (path_key(path), *optional),
+        [Kept::Concat { .. }] => ("<concat>".to_string(), false),
+        _ => ("<merge>".to_string(), false),
+    };
+    PlaceholderValue {
+        path,
+        optional,
+        kept,
+    }
+}
+
 /// A resolved object's fields as public values. Under `allow_unresolved` a
 /// field may keep several entries, or an unresolved value: a placeholder.
 pub(crate) fn to_hocon_fields(o: &Rc<Obj>) -> IndexMap<String, HoconValue> {
@@ -131,7 +223,7 @@ pub(crate) fn to_hocon_fields(o: &Rc<Obj>) -> IndexMap<String, HoconValue> {
             let v = if s.stack.len() == 1 {
                 to_hocon(&s.stack[0])
             } else {
-                HoconValue::Placeholder(PlaceholderValue::of(s.stack.iter().map(kept).collect()))
+                HoconValue::Placeholder(placeholder(s.stack.iter().map(kept).collect()))
             };
             (k.clone(), v)
         })
@@ -143,14 +235,17 @@ fn to_hocon(v: &Val) -> HoconValue {
         Val::Scalar(s) => HoconValue::Scalar(s.value.clone()),
         Val::Lst(l) => HoconValue::Array(l.items.iter().map(to_hocon).collect()),
         Val::Obj(o) => HoconValue::Object(to_hocon_fields(o)),
-        _ => HoconValue::Placeholder(PlaceholderValue::of(vec![kept(v)])),
+        _ => HoconValue::Placeholder(placeholder(vec![kept(v)])),
     }
 }
 
 /// A value's kept form, entry by entry (xx.hocon model corpora "keptForm").
 fn kept(v: &Val) -> Kept {
     match v {
-        Val::Scalar(s) => Kept::Scalar(s.value.clone()),
+        Val::Scalar(s) => Kept::Scalar {
+            value: s.value.clone(),
+            quoted: s.quoted,
+        },
         Val::Lst(l) => Kept::List(l.items.iter().map(kept).collect()),
         Val::Obj(o) => Kept::Obj {
             fields: o
@@ -161,16 +256,28 @@ fn kept(v: &Val) -> Kept {
             flag: o.flag(),
         },
         Val::Subst(s) => Kept::Subst {
-            path: path_key(&s.path),
+            path: s.path.to_vec(),
             optional: s.optional,
+            prefix_len: s.prefix_len,
+            list_suffix: s.list_suffix,
+            at: (s.line, s.col),
         },
-        Val::Concat(c) => Kept::Concat(c.pieces.iter().map(kept).collect()),
+        Val::Concat(c) => Kept::Concat {
+            pieces: c.pieces.iter().map(kept).collect(),
+            at: (c.line, c.col),
+        },
         Val::Partial(p) => Kept::Merge(p.stack.iter().map(kept).collect()),
         Val::Unresolved(u) => {
             if let Some(st) = &u.stack {
                 Kept::Merge(st.iter().map(kept).collect())
             } else if let Some(ps) = &u.pieces {
-                Kept::Concat(ps.iter().map(kept).collect())
+                Kept::Concat {
+                    pieces: ps.iter().map(kept).collect(),
+                    at: match &u.value {
+                        Some(Val::Concat(c)) => (c.line, c.col),
+                        _ => (0, 0),
+                    },
+                }
             } else {
                 kept(
                     u.value
@@ -198,9 +305,7 @@ pub(crate) fn pending_view(o: &DObj) -> IndexMap<String, HoconValue> {
                 // items are placeholders.
                 [one @ DVal::List(_)] => doc_to_hocon(one),
                 [one] if one.is_resolved() => doc_to_hocon(one),
-                st => HoconValue::Placeholder(PlaceholderValue::of(
-                    st.iter().rev().map(doc_kept).collect(),
-                )),
+                st => HoconValue::Placeholder(placeholder(st.iter().rev().map(doc_kept).collect())),
             };
             (k.clone(), v)
         })
@@ -212,13 +317,16 @@ fn doc_to_hocon(v: &DVal) -> HoconValue {
         DVal::Scalar { value, .. } => HoconValue::Scalar(value.clone()),
         DVal::List(items) => HoconValue::Array(items.iter().map(doc_to_hocon).collect()),
         DVal::Obj(o) => HoconValue::Object(pending_view(o)),
-        _ => HoconValue::Placeholder(PlaceholderValue::of(vec![doc_kept(v)])),
+        _ => HoconValue::Placeholder(placeholder(vec![doc_kept(v)])),
     }
 }
 
 fn doc_kept(v: &DVal) -> Kept {
     match v {
-        DVal::Scalar { value, .. } => Kept::Scalar(value.clone()),
+        DVal::Scalar { value, quoted } => Kept::Scalar {
+            value: value.clone(),
+            quoted: *quoted,
+        },
         DVal::List(items) => Kept::List(items.iter().map(doc_kept).collect()),
         DVal::Obj(o) => Kept::Obj {
             fields: o
@@ -229,10 +337,16 @@ fn doc_kept(v: &DVal) -> Kept {
             flag: o.flag,
         },
         DVal::Subst(s) => Kept::Subst {
-            path: path_key(&s.path),
+            path: s.path.clone(),
             optional: s.optional,
+            prefix_len: s.prefix_len,
+            list_suffix: s.list_suffix,
+            at: (s.line, s.col),
         },
-        DVal::Concat(c) => Kept::Concat(c.pieces.iter().map(doc_kept).collect()),
+        DVal::Concat(c) => Kept::Concat {
+            pieces: c.pieces.iter().map(doc_kept).collect(),
+            at: (c.line, c.col),
+        },
     }
 }
 

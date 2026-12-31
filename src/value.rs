@@ -22,10 +22,15 @@ pub struct PlaceholderValue {
 
 /// A value kept unresolved under `allow_unresolved`, or not resolved yet, as
 /// the getters see it (resolution-model §8.2; xx.hocon fixture-conventions
-/// "Getter assertions").
+/// "Getter assertions"). It keeps what the value was written as, so that a
+/// `Config` built from values (`get_config`) can still be resolved.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Kept {
-    Scalar(ScalarValue),
+    /// `quoted` is false for a string written unquoted.
+    Scalar {
+        value: ScalarValue,
+        quoted: bool,
+    },
     List(Vec<Kept>),
     /// An object: each field's stack, top first, and whether it ignores
     /// fallbacks (§1.2).
@@ -33,12 +38,20 @@ pub(crate) enum Kept {
         fields: IndexMap<String, Vec<Kept>>,
         flag: bool,
     },
+    /// `path` is the full path; `prefix_len` counts the segments an include
+    /// added to it; `at` is its line and column.
     Subst {
-        path: String,
+        path: Vec<String>,
         optional: bool,
+        prefix_len: usize,
+        list_suffix: bool,
+        at: (usize, usize),
     },
-    /// A concatenation, its pieces not joined.
-    Concat(Vec<Kept>),
+    /// A concatenation, its pieces not joined, and its line and column.
+    Concat {
+        pieces: Vec<Kept>,
+        at: (usize, usize),
+    },
     /// A merge stack kept as a value of its own, top first.
     Merge(Vec<Kept>),
 }
@@ -47,7 +60,7 @@ impl Kept {
     /// §1.2: no substitution, concatenation or kept merge inside.
     pub(crate) fn is_resolved(&self) -> bool {
         match self {
-            Kept::Scalar(_) => true,
+            Kept::Scalar { .. } => true,
             Kept::List(items) => items.iter().all(Kept::is_resolved),
             Kept::Obj { fields, .. } => fields
                 .values()
@@ -59,26 +72,10 @@ impl Kept {
     /// §1.2 ignoresFallbacks.
     pub(crate) fn ignores_fallbacks(&self) -> bool {
         match self {
-            Kept::Scalar(_) => true,
+            Kept::Scalar { .. } => true,
             Kept::List(_) => self.is_resolved(),
             Kept::Obj { flag, .. } => *flag,
             _ => false,
-        }
-    }
-}
-
-impl PlaceholderValue {
-    /// A placeholder for `kept` (a stack, top first).
-    pub(crate) fn of(kept: Vec<Kept>) -> PlaceholderValue {
-        let (path, optional) = match kept.as_slice() {
-            [Kept::Subst { path, optional }] => (path.clone(), *optional),
-            [Kept::Concat(_)] => ("<concat>".to_string(), false),
-            _ => ("<merge>".to_string(), false),
-        };
-        PlaceholderValue {
-            path,
-            optional,
-            kept,
         }
     }
 }
@@ -94,7 +91,7 @@ impl PlaceholderValue {
     #[doc(hidden)]
     pub fn substitution(&self) -> Option<(&str, bool)> {
         match self.kept.as_slice() {
-            [Kept::Subst { path, optional }] => Some((path, *optional)),
+            [Kept::Subst { optional, .. }] => Some((&self.path, *optional)),
             _ => None,
         }
     }

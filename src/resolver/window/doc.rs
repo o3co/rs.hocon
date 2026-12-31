@@ -213,7 +213,8 @@ impl ChainGuard {
         0
     }
 
-    fn check(chain: usize, path: &[String], at: (usize, usize)) -> Result<usize, Error> {
+    /// `chain`, or the typed error when it is past the bound.
+    pub(crate) fn check(chain: usize, path: &[String], at: (usize, usize)) -> Result<usize, Error> {
         if chain > MAX_SELF_REF_CHAIN_DEPTH {
             return Err(Error::ChainTooDeep {
                 key: path_key(path),

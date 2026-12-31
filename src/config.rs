@@ -667,8 +667,12 @@ fn kept_probe(
         let Kept::Obj { fields, .. } = &st[0] else {
             if st.len() == 1 {
                 match &st[0] {
-                    Kept::Scalar(s) if s.value_type == ScalarType::Null => return Ok(None),
-                    Kept::Scalar(_) | Kept::List(_) => return Err(type_mismatch(path, expected)),
+                    Kept::Scalar { value, .. } if value.value_type == ScalarType::Null => {
+                        return Ok(None)
+                    }
+                    Kept::Scalar { .. } | Kept::List(_) => {
+                        return Err(type_mismatch(path, expected))
+                    }
                     _ => {}
                 }
             }
@@ -694,7 +698,9 @@ fn kept_probe(
         return Err(not_resolved(path));
     }
     match &st[0] {
-        Kept::Scalar(s) => Ok(Some(std::borrow::Cow::Owned(HoconValue::Scalar(s.clone())))),
+        Kept::Scalar { value: s, .. } => {
+            Ok(Some(std::borrow::Cow::Owned(HoconValue::Scalar(s.clone()))))
+        }
         Kept::Obj { .. } | Kept::List(_) if scalar => Err(type_mismatch(path, expected)),
         // A list or an object that is resolved as a whole is read like any
         // value, also when the peek reached it (collection getters, get_as).
@@ -707,7 +713,7 @@ fn kept_probe(
 /// public value.
 fn resolved_kept(k: &Kept) -> HoconValue {
     match k {
-        Kept::Scalar(s) => HoconValue::Scalar(s.clone()),
+        Kept::Scalar { value: s, .. } => HoconValue::Scalar(s.clone()),
         Kept::List(items) => HoconValue::Array(items.iter().map(resolved_kept).collect()),
         Kept::Obj { fields, .. } => HoconValue::Object(
             fields
