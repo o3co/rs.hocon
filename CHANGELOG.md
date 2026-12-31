@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **BREAKING: a new resolver — keep every assignment, and resolve `${}`
   only when a value is taken out** (the o3co resolution model, xx.hocon
-  `docs/resolution-model.md` at c5c1e15; the #67 window:
+  `docs/resolution-model.md`; the #67 window:
   [xx.hocon#67](https://github.com/o3co/xx.hocon/issues/67), #115, #123,
   #125–#128, #146, #150). Each key now keeps an ordered stack of all its
   assignments, built at parse time with Lightbend's fallback rules, and a
@@ -127,7 +127,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [#230](https://github.com/o3co/rs.hocon/issues/230). A chain of different
   keys that each nest the one before (`a1 = [${a0}]`, `a2 = [${a1}]`, …) has
   no limit, as before: a long enough one still exhausts the thread's stack
-  (xx.hocon#155). rs#199's post-cut bounds ("substitution
+  ([#245](https://github.com/o3co/rs.hocon/issues/245)). rs#199's post-cut bounds ("substitution
   cycle too complex", "resolved value too large") are gone: the resolution
   model terminates by itself. **develop has no general limit on the work a
   resolve does after a cycle break until rs-C ports the model's §10.3

@@ -18,8 +18,7 @@
 //! and a key may build on its own value in a nesting form at most
 //! `MAX_SELF_REF_CHAIN_DEPTH` times. Nothing bounds the third, a chain of
 //! different keys that each nest the one before (`a1 = [${a0}]`,
-//! `a2 = [${a1}]`, …): the resolution model sets no limit for it
-//! (o3co/xx.hocon#155).
+//! `a2 = [${a1}]`, …): the resolution model sets no limit for it (rs#245).
 //!
 //! A caller `.await`s [`Exec::call`] at once: the call pushes the callee, the
 //! caller returns `Pending`, the driver runs the callee to completion, and
