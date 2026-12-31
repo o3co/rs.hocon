@@ -451,7 +451,7 @@ mod tests {
 
     #[test]
     fn resolves_self_referential_substitution() {
-        let v = resolve_str("path = \"/usr\"\npath = ${path}:/extra");
+        let v = resolve_str("path = \"/usr\"\npath = ${path}\":/extra\"");
         if let Some(HoconValue::Scalar(sv)) = obj(&v).get("path") {
             assert!(sv.raw.contains("/usr"));
         } else {

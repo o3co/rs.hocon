@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **BREAKING: a `:` or `=` after a value is now a parse error, as in
+  Lightbend ([#212](https://github.com/o3co/rs.hocon/issues/212), S8.1).**
+  `a = x:y`, `a = x=y`, `a = 1:2`, `a = [x:y]` and `b = ${a}:x` read the
+  character as part of the value; HOCON allows it only inside quotes. The
+  error points at the character. The form to look for in existing configs is
+  a search path extended without quotes, `path = ${path}:/extra`.
+  **Workaround**: quote the value (`a = "x:y"`), or the part with the
+  character (`path = ${path}":/extra"`).
+- **BREAKING: `-+= 2` and `-e+= 2` are now parse errors, as in Lightbend
+  ([#208](https://github.com/o3co/rs.hocon/issues/208)).** A `-` starts a
+  number there, and the number takes the `+`, as in `1+= 2`.
+  **Workaround**: write a space before `+=` (`- += 2`).
+
 - **A `\uXXXX` surrogate-pair escape in a quoted string is now one character
   ([xx.hocon#134](https://github.com/o3co/xx.hocon/issues/134)).**
   `"\uD83D\uDE00"` reads as U+1F600, as in Lightbend and JSON, in values,
