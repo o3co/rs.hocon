@@ -770,6 +770,12 @@ When parsing untrusted HOCON input, be aware of:
 - **Mapped path depth:** an environment variable's `__` segments and a
   `.properties` dotted key are limited to 64 segments, matching ts.hocon and
   py.hocon.
+- **Overridden values:** where objects that hold substitutions are merged over
+  each other, the values they override are kept, and the ways to reach them can
+  double with every level of nesting. In 1.14.x a document whose overridden
+  values take more than about 5,000,000 steps to resolve fails with a resolve
+  error "too many overridden values to resolve". Reaching that limit can take several seconds, so limit the size and
+  the run time of untrusted input.
 
 ## License
 

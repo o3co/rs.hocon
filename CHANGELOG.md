@@ -37,14 +37,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   doubled with every level of nesting.** Each merge kept a full copy of the
   lower object, with the copies already inside it. A file of 20 lines such as
   `a.b.….k1 = 1`, 20 levels deep, used gigabytes. Previous values are now
-  shared, and objects without substitutions keep none, so such files load at
-  once. Where the objects do hold substitutions the previous values are still
-  needed; a document that needs more than about five million of them now fails
-  with `too many overridden values to resolve` instead of running on. At ten
-  levels of nesting, 60 such lines load as before.
+  shared, and an object that holds no substitution (and no concatenation of
+  objects or arrays) keeps none, so such files load at once. Other objects
+  still need their previous values. A document that needs too many of them now
+  fails with `too many overridden values to resolve`, normally within seconds,
+  instead of running on. At ten levels of nesting, 60 lines that each hold a
+  substitution load as before.
+- **`b = ${x}` was lost when two or more later lines added to `b`.** With
+  `x = { k = 1 }`, the lines `b = ${x}`, `b.c = 1` and `b.d = 2` gave
+  `{ c = 1, d = 2 }`; `k` is now there too. This covers later lines without
+  substitutions; other merges of three or more values can still lose the
+  lowest ([xx.hocon#125](https://github.com/o3co/xx.hocon/issues/125)).
+- **`with_fallback` on unresolved configs could bring back a value that the
+  fallback itself had replaced.** With the fallback `a.x = 9`, `a = 5`, an
+  object `a` in the receiver still got `x = 9`. A receiver with `a.x = 1` and
+  `a.y = 2` also lost what `a = ${d}` below another `a` object in the fallback
+  gives; if that `${d}` has no value, resolving now fails, as it already did
+  for `a.x = 1` alone.
 - **An overridden value could still be read after the key was set again.** For
   example `out = ${?p.q.r}` still read `p.q.r = 1` after `p.q = v` replaced
-  the object around it.
+  the object around it (`p` here). If that object holds a substitution, the
+  old value is still read.
 
 ## [1.14.4] - 2026-11-30
 

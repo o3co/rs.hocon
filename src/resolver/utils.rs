@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::fold_self_ref::{check_fold_depth, check_known_absent_fold_depth};
-use super::types::{ResObj, ResolverValue};
+use super::types::{drop_merged_prior, ResObj, ResolverValue};
 use crate::error::ResolveError;
 
 /// Compare two segment slices by `text` only, ignoring source positions.
@@ -101,7 +101,7 @@ pub(crate) fn deep_merge_res_obj_into(
 ) -> Result<(), ResolveError> {
     let ResObj {
         fields: src_fields,
-        prior_values: mut src_priors,
+        prior_values: src_priors,
         reset_keys: src_reset_keys,
     } = src;
     for (k, src_val) in src_fields {
@@ -109,11 +109,9 @@ pub(crate) fn deep_merge_res_obj_into(
         // `ResObj::is_plain`).
         let src_val = match (dst.fields.get_mut(&k), src_val) {
             (Some(ResolverValue::Obj(below)), ResolverValue::Obj(new_obj))
-                if below.is_plain() && new_obj.is_plain() =>
+                if below.is_plain() && new_obj.is_plain() && !src_priors.contains_key(&k) =>
             {
-                // Older saved values are out of date now.
-                dst.prior_values.shift_remove(&k);
-                src_priors.shift_remove(&k);
+                drop_merged_prior(&mut dst.prior_values, &k);
                 let mut child_prefix = path_prefix.to_vec();
                 child_prefix.push(k);
                 deep_merge_res_obj_into(below, new_obj, &child_prefix)?;

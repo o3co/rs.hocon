@@ -66,9 +66,9 @@ pub(crate) struct SubstitutionResolver<'a> {
     cuts: usize,
     /// Work left after the first cut (see [`POST_CUT_WORK`]).
     post_cut_work: usize,
-    /// Fields of saved previous values still allowed to be resolved (see
-    /// [`SAVED_FIELDS_CAP`]), and whether one is being resolved now.
-    saved_fields_left: usize,
+    /// Work still allowed on saved previous values (see
+    /// [`SAVED_WORK_CAP`]), and whether one is being resolved now.
+    saved_work_left: usize,
     in_saved_value: bool,
     /// Substitutions and saved values resolved so far.
     lookups: usize,
@@ -87,13 +87,16 @@ const POST_CUT_WORK: usize = 5_000_000;
 /// still grows roughly ×2 per key in a dense cycle (10 keys each referencing
 /// all 10, written twice, overflowed the stack).
 const POST_CUT_DEPTH: usize = 1_000;
-/// Fields that resolving saved previous values may visit in one document. An
+/// Work that resolving saved previous values may take in one document. An
 /// object merged over another one that holds a substitution keeps the lower one
 /// as a saved value, which holds saved values of its own, so the ways to reach
-/// them can double with every level of nesting. A field counts once more for
-/// every 16 levels it is deep. No document that loaded in a reasonable time
-/// comes near it.
-const SAVED_FIELDS_CAP: usize = 5_000_000;
+/// them can double with every level of nesting. Each field and each
+/// list element counts one, a field once more for every 16 levels it is deep;
+/// a concatenation and a copied value count one for every
+/// [`SAVED_NODES_PER_UNIT`] nodes. No document that loaded in a reasonable
+/// time comes near it.
+const SAVED_WORK_CAP: usize = 5_000_000;
+const SAVED_NODES_PER_UNIT: usize = 4;
 /// Upper bound on the value budget: `VALUE_NODES_PER_SOURCE_NODE × n` alone
 /// let a padded or prior-heavy document reach gigabytes after a cut.
 const VALUE_BUDGET_CAP: usize = 2_000_000;
@@ -358,7 +361,7 @@ impl<'a> SubstitutionResolver<'a> {
             .min(VALUE_BUDGET_CAP),
             cuts: 0,
             post_cut_work: POST_CUT_WORK,
-            saved_fields_left: SAVED_FIELDS_CAP,
+            saved_work_left: SAVED_WORK_CAP,
             in_saved_value: false,
             lookups: 0,
             subst_depth: 0,
@@ -378,7 +381,8 @@ impl<'a> SubstitutionResolver<'a> {
         let mut result = IndexMap::new();
         for (key, val) in &obj.fields {
             if self.in_saved_value {
-                self.count_saved_field()?;
+                // Every field builds its full key, so a deep one costs more.
+                self.count_saved_work(1 + self.resolving_field_path.len() / 16)?;
             }
             let lookups_before = self.lookups;
             let mut merged_with_prior = false;
@@ -436,12 +440,10 @@ impl<'a> SubstitutionResolver<'a> {
                         .insert(full_cache_key.clone(), final_value.clone());
                     // Resolving a nested object already cached its fields. Only
                     // a lookup since then, or a merge, can have changed them.
-                    // In a saved value they are out of date anyway: whoever
-                    // resolves it caches the current ones afterwards.
                     let still_cached = matches!(val, ResolverValue::Obj(_))
                         && self.cuts == 0
-                        && (self.in_saved_value
-                            || (!merged_with_prior && self.lookups == lookups_before));
+                        && !merged_with_prior
+                        && self.lookups == lookups_before;
                     if !still_cached {
                         self.cache_descendants(&full_cache_key, &final_value)?;
                     }
@@ -561,9 +563,16 @@ impl<'a> SubstitutionResolver<'a> {
                 if let (Some(v), true) = (&resolved, self.cuts > 0) {
                     self.charge_value_budget(&segments_to_key(&s.segments), v)?;
                 }
+                if self.in_saved_value {
+                    let copied = resolved.as_ref().map_or(0, value_nodes);
+                    self.count_saved_work(copied / SAVED_NODES_PER_UNIT)?;
+                }
                 Ok(resolved)
             }
             ResolverValue::Concat(c) => {
+                if self.in_saved_value {
+                    self.count_saved_work(c.nodes.len() / SAVED_NODES_PER_UNIT)?;
+                }
                 self.resolve_concat(&c.nodes, &c.separator_flags, c.line, c.col, scope)
             }
             ResolverValue::Obj(o) => self.resolve_res_obj(o).map(Some),
@@ -573,6 +582,9 @@ impl<'a> SubstitutionResolver<'a> {
                 // yields [1, 3] for `[1, ${?missing}, 3]`, never [1, null, 3].
                 // A literal `null` element resolves to a null scalar (Some),
                 // and is kept.
+                if self.in_saved_value {
+                    self.count_saved_work(items.len())?;
+                }
                 let mut resolved_items = Vec::new();
                 for item in items {
                     if let Some(resolved) = self.resolve_val(item, scope)? {
@@ -581,7 +593,12 @@ impl<'a> SubstitutionResolver<'a> {
                 }
                 Ok(Some(HoconValue::Array(resolved_items)))
             }
-            ResolverValue::Resolved(hv) => Ok(Some(hv.clone())),
+            ResolverValue::Resolved(hv) => {
+                if self.in_saved_value {
+                    self.count_saved_work(value_nodes(hv) / SAVED_NODES_PER_UNIT)?;
+                }
+                Ok(Some(hv.clone()))
+            }
         }
     }
 
@@ -601,10 +618,10 @@ impl<'a> SubstitutionResolver<'a> {
         result
     }
 
-    fn count_saved_field(&mut self) -> Result<(), ResolveError> {
-        // Every field builds its full key, so a deep one costs more.
-        let units = 1 + self.resolving_field_path.len() / 16;
-        if self.saved_fields_left < units {
+    /// Deduct from [`SAVED_WORK_CAP`]. Out of line: its callers recurse.
+    #[inline(never)]
+    fn count_saved_work(&mut self, units: usize) -> Result<(), ResolveError> {
+        if self.saved_work_left < units {
             let path = string_segments_to_key(self.resolving_field_path.iter().map(String::as_str));
             return Err(ResolveError {
                 message: format!(
@@ -616,7 +633,7 @@ impl<'a> SubstitutionResolver<'a> {
                 col: 0,
             });
         }
-        self.saved_fields_left -= units;
+        self.saved_work_left -= units;
         Ok(())
     }
 

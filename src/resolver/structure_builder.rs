@@ -12,7 +12,8 @@ use super::include_loader::load_include;
 #[cfg(feature = "include-package")]
 use super::include_loader::load_package_include;
 use super::types::{
-    ConcatPlaceholder, InternalResolveOptions, ResObj, ResolverValue, SubstPlaceholder,
+    drop_merged_prior, ConcatPlaceholder, InternalResolveOptions, ResObj, ResolverValue,
+    SubstPlaceholder,
 };
 use super::utils::{deep_merge_res_obj_into, relativize_res_obj, string_segments_to_key};
 
@@ -293,8 +294,7 @@ fn store_field(
         (Some(ResolverValue::Obj(below)), ResolverValue::Obj(new_obj))
             if below.is_plain() && new_obj.is_plain() =>
         {
-            // An older saved value is out of date now.
-            obj.prior_values.shift_remove(&head);
+            drop_merged_prior(&mut obj.prior_values, &head);
             return merge_at(below, new_obj, child_prefix, pos.line, pos.col);
         }
         (_, new_val) => new_val,
