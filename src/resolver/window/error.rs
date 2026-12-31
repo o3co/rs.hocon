@@ -3,7 +3,7 @@
 //! place, [`Error::into_hocon`], at the module's boundary.
 
 use crate::depth::MAX_VALUE_DEPTH;
-use crate::error::{HoconError, NotResolvedError, ParseError, ResolveError};
+use crate::error::{HoconError, NotResolvedError, ParseError, ResolveError, ResolveErrorKind};
 
 /// An error of the window module. `key` is a path as one dotted key
 /// ([`super::key::path_key`]); `at` is a (line, column) position.
@@ -32,6 +32,13 @@ pub(crate) enum Error {
     },
     /// The value of `${key}` nests more levels than [`MAX_VALUE_DEPTH`].
     ValueTooDeep { key: String, at: (usize, usize) },
+    /// A limit after a cycle break was passed (§10.3); `detail` names the
+    /// limit and where, `key` is that substitution's or field's path.
+    Limit {
+        detail: String,
+        key: String,
+        at: (usize, usize),
+    },
     /// `+=` inside a list value (§2.3).
     AppendInList { at: (usize, usize) },
     /// An include with substitutions inside a list value (§2.3).
@@ -54,6 +61,7 @@ impl From<ResolveError> for Error {
 
 fn resolve_error(message: String, path: String, at: (usize, usize)) -> HoconError {
     HoconError::Resolve(ResolveError {
+        kind: ResolveErrorKind::Other,
         message,
         path,
         line: at.0,
@@ -89,6 +97,14 @@ impl Error {
                 key,
                 at,
             ),
+            Error::Limit { detail, key, at } => HoconError::Resolve(ResolveError {
+                kind: ResolveErrorKind::ResolutionLimit,
+                // The start is pinned by §10.3.
+                message: format!("resolution limit exceeded after a cycle break: {detail}"),
+                path: key,
+                line: at.0,
+                col: at.1,
+            }),
             Error::AppendInList { at } => HoconError::Parse(ParseError {
                 message: "'+=' is not supported inside a list value (Lightbend: += does not \
                           work nested inside a list)"

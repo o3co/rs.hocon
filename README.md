@@ -451,7 +451,7 @@ postcard) cannot use the helpers.
 |------|------|
 | `HoconError` | Returned by the parse functions, `from_str` / `from_file` and `Config::resolve`; wraps one of the errors below (`Parse`, `Resolve`, `Io`, `NotResolved`, `Config`) |
 | `ParseError` | Syntax errors during lexing/parsing (includes line and column) |
-| `ResolveError` | Substitution failures, cyclic references, missing required variables |
+| `ResolveError` | Substitution failures, cyclic references, missing required variables; `kind` is `ResolveErrorKind::ResolutionLimit` when optional substitutions in a cycle need more work than the limits allow |
 | `NotResolvedError` | `resolve_with` called on a source config that still has unresolved substitutions |
 | `ConfigError` | Missing keys or type mismatches during value access |
 | `ConfigError` (use `.is_not_resolved()` to detect "value not yet resolved") | Getter called on a path containing an unresolved substitution placeholder (v1.4.0) |

@@ -18,9 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   substitution looks back at the part of its own field's stack below it,
   instead of the single saved "prior" value the resolver kept before. rs now
   gives every outcome py.hocon and ts.hocon give on the shared fixtures and
-  the model corpora, apart from the §10.3 limit cases (rs-C, below) and five
-  number getters on padded or fractional strings (dr63–dr66, dr72;
-  xx.hocon#171). Lightbend 1.4.10 is the oracle; where it gives no
+  the model corpora, apart from five number getters on padded or fractional
+  strings (dr63–dr66, dr72; xx.hocon#171). Lightbend 1.4.10 is the oracle; where it gives no
   deterministic answer, E23 decides (rule 0: a field with one assignment
   makes no look-back; rule 1: a cycle that only an optional closes drops the
   first optional further out than its closing substitution; rule 2: the
@@ -144,14 +143,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it anywhere but first: a key whose value stays flat (`a = [x] ${?a}`) now
   loads at any length, and one that nests (`o = { prev = ${?o} }`) has the
   new message (#220,
-  [#230](https://github.com/o3co/rs.hocon/issues/230)). rs#199's post-cut bounds ("substitution
-  cycle too complex", "resolved value too large") are gone: the resolution
-  model terminates by itself. **develop has no general limit on the work a
-  resolve does after a cycle break until rs-C ports the model's §10.3
-  limits** (`ResolutionLimit`, lookups and weight); a dense web of optional
-  cycles or a doubling ring written twice can run long. rs-C must merge
-  before any release is cut from develop; until then the cases that need
-  the limits are listed and not run (`tests/common/rs_c.rs`).
+  [#230](https://github.com/o3co/rs.hocon/issues/230)).
+
+  **Limits after a cycle break** (resolution-model §10.3). Optional
+  substitutions that form a cycle (`a = ${?b}`, `b = ${?a}`) resolve, but a
+  dense web of them, or a ring that doubles its value on every lap, can need
+  unbounded work. From such a break until the outermost substitution around
+  it finishes, a resolve may start at most 100,000 lookups and build at most
+  10,000 weight units per value of the document (a unit is a value, or 16
+  bytes of a string). Past either it fails with a `ResolveError` whose new
+  field `kind` is `ResolveErrorKind::ResolutionLimit` and whose message
+  starts with `resolution limit exceeded after a cycle break`; every other
+  `ResolveError` has the kind `Other`. A document without such a cycle is
+  never limited; `x = ${?x}` and `${?ENV}` overrides are not such a cycle.
+
+  These replace rs#199's bounds ("substitution cycle too complex", "resolved
+  value too large"), which stayed on for the whole document after the first
+  cut:
+  - documents those bounds refused now load, for example two keys that read
+    each other eight times, a 16-key ring of lists, or a large document that
+    holds one harmless cycle;
+  - **a config that loaded can now be an error**: one that starts more than
+    100,000 lookups inside one cycle's region (for example `copy = ${app}`
+    written before an `app` that holds a real cycle and more than 100,000
+    substitutions; written after `app`, it loads). The old work bound was
+    5,000,000 units.
 
 ### Fixed
 

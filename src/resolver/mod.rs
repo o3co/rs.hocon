@@ -47,7 +47,19 @@ pub fn resolve_tree(
     tree: &Tree,
     opts: &InternalResolveOptions,
 ) -> Result<IndexMap<String, HoconValue>, HoconError> {
-    window::resolve(&tree.0, opts)
+    window::resolve(&tree.0, &[&tree.0], opts)
+}
+
+/// `resolve_with`: `receiver` on top of `source`, resolved together. Returns
+/// the merged tree too.
+pub(crate) fn resolve_trees_with(
+    receiver: &Tree,
+    source: &Tree,
+    opts: &InternalResolveOptions,
+) -> Result<(IndexMap<String, HoconValue>, Tree), HoconError> {
+    let merged = with_fallback_tree(receiver, source);
+    let fields = window::resolve(&merged.0, &[&receiver.0, &source.0], opts)?;
+    Ok((fields, merged))
 }
 
 /// Whether the tree, as the getters see it before resolving, holds a value

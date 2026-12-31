@@ -27,6 +27,7 @@ use crate::value::ScalarValue;
 
 use super::error::Error;
 use super::key::path_key;
+use super::limits::Limits;
 use super::memo::{ConcatKey, Memo, NotFoundKey, RawSubstKey, StackKey};
 use super::objects::{consolidate, fallback, is_whitespace_string, Obj};
 use super::task::Exec;
@@ -110,12 +111,16 @@ pub(crate) struct Resolver {
     opts: Options,
     exec: Exec,
     st: RefCell<State>,
+    /// §10.3, told where the resolve is.
+    pub(super) limits: RefCell<Limits>,
 }
 
 impl Resolver {
-    pub(crate) fn new(root: Rc<Obj>, opts: Options) -> Rc<Resolver> {
+    /// `values` is §10.3's V: the values of the documents resolved together.
+    pub(crate) fn new(root: Rc<Obj>, values: u64, opts: Options) -> Rc<Resolver> {
         Rc::new(Resolver {
             root,
+            limits: RefCell::new(Limits::new(values)),
             opts,
             exec: Exec::default(),
             st: RefCell::new(State::default()),
@@ -577,6 +582,7 @@ impl Resolver {
         } else {
             // No piece is kept unresolved, and at resolve time every pair of
             // resolved pieces joins or raises (§1.3), so one remains.
+            self.limits.borrow_mut().joined(&pieces, &c)?;
             let mut out = consolidate(pieces, c.line, c.col)?;
             debug_assert_eq!(out.len(), 1);
             out.pop()
@@ -810,15 +816,20 @@ impl Resolver {
                 hops: 0,
             }))); // §6.2 (a)
         }
+        self.limits.borrow_mut().frame_started(&s)?;
         self.st.borrow_mut().active.insert(marker.clone());
         let mark = Cell::new(self.st.borrow().memo.mark());
         let body = self.lookup(&s, &view, &restrict, &mark).await;
-        self.st.borrow_mut().active.remove(&marker);
         if let Ok(Some(r)) = &body {
             if r.depth() > MAX_VALUE_DEPTH {
                 return Err(too_deep(&s).into());
             }
+            if restrict.is_none() {
+                self.limits.borrow_mut().looked_up(r, &s)?;
+            }
         }
+        self.st.borrow_mut().active.remove(&marker);
+        let outermost = self.st.borrow().active.is_empty();
         let mut cycle_break = false;
         let r = match body {
             Ok(r) => r,
@@ -847,7 +858,7 @@ impl Resolver {
                         || e.empty
                             .as_ref()
                             .is_some_and(|b| b.owned().contains(&addr(&s)))
-                        || self.st.borrow().active.is_empty();
+                        || outermost;
                     if ends {
                         let closing = e.closing.as_ref().expect("set above");
                         return Err(cycle(closing).into());
@@ -856,10 +867,12 @@ impl Resolver {
                     return Err(Sig::ReEntry(e));
                 }
                 cycle_break = e.marker.is_some();
+                self.limits.borrow_mut().cycle_break(self_reentry);
                 None
             }
             Err(other) => return Err(other),
         };
+        self.limits.borrow_mut().frame_finished(outermost);
         let mut st = self.st.borrow_mut();
         if let Some(k) = raw_key {
             if r.is_some() || cycle_break {

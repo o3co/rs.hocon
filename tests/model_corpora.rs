@@ -25,8 +25,6 @@
 
 #[path = "common/category.rs"]
 mod category;
-#[path = "common/rs_c.rs"]
-mod rs_c;
 
 use hocon::{Config, HoconError, HoconValue, ParseOptions, ResolveOptions, ScalarType};
 use std::collections::{BTreeMap, BTreeSet};
@@ -818,17 +816,7 @@ struct FamilyGap {
 
 /// Records gapped one by one (a family whose failures are mixed), with
 /// exactly their kinds; a record gap wins over its family's gap.
-///
-/// The §10.3 resolution limits are rs-C's (common/rs_c.rs): these ×4 rings
-/// written twice expect ResolutionLimit and, without the limits, give a value
-/// (small: four reads of the next key per key, six keys). The ×6 rings of
-/// the same family are not run (RS_C_SKIPPED).
-const RECORD_GAPS: &[(&str, &[Kind], &str)] = &[
-    ("duplicate_0475", &[Kind::ErrorExpected], rs_c::RS_C_LIMITS),
-    ("duplicate_0721", &[Kind::ErrorExpected], rs_c::RS_C_LIMITS),
-    ("duplicate_0745", &[Kind::ErrorExpected], rs_c::RS_C_LIMITS),
-    ("duplicate_0887", &[Kind::ErrorExpected], rs_c::RS_C_LIMITS),
-];
+const RECORD_GAPS: &[(&str, &[Kind], &str)] = &[];
 
 /// Families with failing records, by family: none since the window port
 /// (o3co/xx.hocon#67).
@@ -1017,12 +1005,6 @@ fn model_corpora() {
                 tally.push(format!("{family}: {} records, not run", recs.len()));
                 continue;
             }
-            // A record that waits for the §10.3 port is not run (rs_c.rs).
-            let (waiting, recs): (Vec<Record>, Vec<Record>) =
-                recs.into_iter().partition(|r| rs_c::skipped(&r.name));
-            for r in &waiting {
-                eprintln!("KNOWN GAP, NOT RUN {}: {}", r.name, rs_c::RS_C_LIMITS);
-            }
             let results: Vec<Vec<Failure>> = recs
                 .iter()
                 .map(|r| record_failures(r, BUDGET, mode_failures))
@@ -1031,32 +1013,6 @@ fn model_corpora() {
             eprintln!("{family}: {} records, {failing} fail", recs.len());
             tally.push(format!("{family}: {} records, {failing} fail", recs.len()));
             problems.extend(family_problems(&family, gap, RECORD_GAPS, &recs, &results));
-        }
-    }
-    // The RS_C_LIMITS record gaps are exactly rs_c::RS_C_GAPS's records.
-    let mut ours: Vec<&str> = RECORD_GAPS
-        .iter()
-        .filter(|(_, _, r)| *r == rs_c::RS_C_LIMITS)
-        .map(|(n, _, _)| *n)
-        .collect();
-    let mut listed: Vec<&str> = rs_c::RS_C_GAPS
-        .iter()
-        .copied()
-        .filter(|n| !n.contains('/'))
-        .collect();
-    ours.sort_unstable();
-    listed.sort_unstable();
-    if ours != listed {
-        problems.push(format!(
-            "the RS_C_LIMITS record gaps {ours:?} differ from rs_c::RS_C_GAPS {listed:?}"
-        ));
-    }
-    for (name, _) in rs_c::RS_C_SKIPPED {
-        let record = !name.contains('/') && !name.contains("::");
-        if record && !names.contains_key(*name) {
-            problems.push(format!(
-                "RS_C_SKIPPED {name} names no published record — fix or remove the entry"
-            ));
         }
     }
     for (name, _, _) in RECORD_GAPS {

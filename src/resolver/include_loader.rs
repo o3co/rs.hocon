@@ -1,4 +1,4 @@
-use crate::error::ResolveError;
+use crate::error::{ResolveError, ResolveErrorKind};
 use crate::value::HoconValue;
 use std::fs;
 
@@ -48,6 +48,7 @@ pub(crate) fn load_include_sources(
             Err(_) if !abs_path.exists() => {
                 if required {
                     return Err(ResolveError {
+                        kind: ResolveErrorKind::Other,
                         message: format!("required include file not found: {}", abs_path.display()),
                         path: abs_path.display().to_string(),
                         line,
@@ -81,6 +82,7 @@ pub(crate) fn load_include_sources(
         Ok(found)
     } else if required {
         Err(ResolveError {
+            kind: ResolveErrorKind::Other,
             message: format!("required include file not found: {}", abs_path.display()),
             path: abs_path.display().to_string(),
             line,
@@ -100,6 +102,7 @@ fn load_single_include(
     let candidate_key = IncludeKey::Path(candidate.to_path_buf());
     if opts.include_stack.contains(&candidate_key) {
         return Err(ResolveError {
+            kind: ResolveErrorKind::Other,
             message: format!("circular include: {}", candidate.display()),
             path: candidate.display().to_string(),
             line: 0,
@@ -108,6 +111,7 @@ fn load_single_include(
     }
 
     let content = fs::read_to_string(candidate).map_err(|e| ResolveError {
+        kind: ResolveErrorKind::Other,
         message: format!("failed to read {}: {}", candidate.display(), e),
         path: candidate.display().to_string(),
         line: 0,
@@ -117,6 +121,7 @@ fn load_single_include(
     // Handle .properties files specially
     if candidate.extension().and_then(|e| e.to_str()) == Some("properties") {
         let hv = crate::properties::properties_to_hocon(&content).map_err(|e| ResolveError {
+            kind: ResolveErrorKind::Other,
             message: format!("failed to parse {}: {}", candidate.display(), e),
             path: candidate.display().to_string(),
             line: 0,
@@ -129,6 +134,7 @@ fn load_single_include(
     }
 
     let tokens = crate::lexer::tokenize(&content).map_err(|e| ResolveError {
+        kind: ResolveErrorKind::Other,
         message: e.message,
         path: candidate.display().to_string(),
         line: e.line,
@@ -141,6 +147,7 @@ fn load_single_include(
     // is now simply the rule, uniform with top-level parses (src/lib.rs) and
     // E11 package includes.
     let ast = crate::parser::parse_tokens(&tokens).map_err(|e| ResolveError {
+        kind: ResolveErrorKind::Other,
         message: e.message,
         path: candidate.display().to_string(),
         line: e.line,
@@ -155,6 +162,7 @@ fn load_single_include(
         // The included-source identity lives in `path` (Display prints it);
         // keeping it out of the message avoids the path rendering twice.
         return Err(ResolveError {
+            kind: ResolveErrorKind::Other,
             message: "included file has array at file root — an included file must contain an object, not an array (HOCON.md L993-994)".to_string(),
             path: candidate.display().to_string(),
             line: pos.line,
@@ -195,6 +203,7 @@ pub(crate) fn load_package_source(
     };
     if opts.include_stack.contains(&key) {
         return Err(ResolveError {
+            kind: ResolveErrorKind::Other,
             message: format!("circular package include: ({:?}, {:?})", identifier, file),
             path: format!("package({:?}, {:?})", identifier, file),
             line,
@@ -213,6 +222,7 @@ pub(crate) fn load_package_source(
         None => {
             let _ = required; // required semantics: miss is always an error for package includes
             return Err(ResolveError {
+                kind: ResolveErrorKind::Other,
                 message: format!(
                     "include package not found: ({:?}, {:?}) — was Parser::register_package called?",
                     identifier, file
@@ -228,6 +238,7 @@ pub(crate) fn load_package_source(
     // naturally via `parse_tokens` — same uniform rule as top-level parses and
     // file includes (E11 decision 4 note: empty content is not an error).
     let tokens = crate::lexer::tokenize(content).map_err(|e| ResolveError {
+        kind: ResolveErrorKind::Other,
         message: e.message,
         path: format!("package({:?}, {:?})", identifier, file),
         line: e.line,
@@ -235,6 +246,7 @@ pub(crate) fn load_package_source(
     })?;
 
     let ast = crate::parser::parse_tokens(&tokens).map_err(|e| ResolveError {
+        kind: ResolveErrorKind::Other,
         message: e.message,
         path: format!("package({:?}, {:?})", identifier, file),
         line: e.line,
@@ -246,6 +258,7 @@ pub(crate) fn load_package_source(
     if let crate::parser::AstNode::Array { pos, .. } = &ast {
         // Same as the file-include variant: identity in `path` only.
         return Err(ResolveError {
+            kind: ResolveErrorKind::Other,
             message: "included file has array at file root — an included file must contain an object, not an array (HOCON.md L993-994)".to_string(),
             path: format!("package({:?}, {:?})", identifier, file),
             line: pos.line,

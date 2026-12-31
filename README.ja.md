@@ -433,7 +433,7 @@ double でアンダーフローする負の数（`-1e-400`。`-0.0` としてバ
 |------|------|
 | `HoconError` | パース関数、`from_str` / `from_file`、`Config::resolve` が返します。以下のいずれかのエラー（`Parse`、`Resolve`、`Io`、`NotResolved`、`Config`）を包みます |
 | `ParseError` | レキシング/パース時の構文エラー（行・列番号を含む） |
-| `ResolveError` | 変数参照の失敗、循環参照、必須変数の欠落 |
+| `ResolveError` | 変数参照の失敗、循環参照、必須変数の欠落。循環するオプショナル置換が制限を超える処理を必要とするとき、`kind` は `ResolveErrorKind::ResolutionLimit` |
 | `NotResolvedError` | 未解決の変数参照が残っているソース設定に対して `resolve_with` を呼んだ |
 | `ConfigError` | 値アクセス時のキー欠落・型不一致 |
 | `ConfigError`（「値がまだ解決されていない」は `.is_not_resolved()` で検出） | 未解決の置換プレースホルダーを含むパスへのゲッター呼び出し（v1.4.0） |

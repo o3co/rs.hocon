@@ -19,19 +19,8 @@
 
 #[path = "common/fixtures.rs"]
 mod fixtures;
-#[path = "common/rs_c.rs"]
-mod rs_c;
 
-/// A test that waits for the §10.3 port (rs-C) is not run (`common/rs_c.rs`).
-fn waits_for_rs_c(test: &str) -> bool {
-    let name = format!("issue199_optional_cycle_reentry::{test}");
-    let skip = rs_c::skipped(&name);
-    if skip {
-        eprintln!("KNOWN GAP, NOT RUN {name}: {}", rs_c::RS_C_LIMITS);
-    }
-    skip
-}
-
+use hocon::{HoconError, ResolveErrorKind};
 use std::path::PathBuf;
 
 fn json(cfg: &hocon::Config) -> serde_json::Value {
@@ -132,88 +121,76 @@ fn issue199_other_cycle_shapes_terminate() {
     }
 }
 
-/// A cycle through nested objects (it aborted before the guard) built an
-/// exponentially large value and took tens of seconds; the value budget
-/// turns it into an error promptly.
+/// A cycle through nested objects. The rs#199 guard stopped it with its value
+/// budget; the resolution model resolves it, with no cycle break at all (value
+/// from the reference model at xx.hocon 9a3ef14).
 #[test]
-fn issue199_runaway_nested_cycle_is_an_error() {
-    if waits_for_rs_c("issue199_runaway_nested_cycle_is_an_error") {
-        return;
-    }
-    let src = "o.x = 2\no.x = ${?o}\no.y = { z = ${?o.y.z} }\no.y.z = ${?o}\no.x = ${?o.x}\n\
-               o.y = { x = ${?o.y} }\no.y = ${?o.y.z}\no.y.q = ${?o.x}\n";
-    let err = hocon::parse(src).expect_err("expected the value budget to stop it");
-    assert!(
-        err.to_string().contains("resolved value too large"),
-        "unexpected error: {err}"
+fn issue199_nested_cycle_resolves() {
+    check(
+        "o.x = 2\no.x = ${?o}\no.y = { z = ${?o.y.z} }\no.y.z = ${?o}\no.x = ${?o.x}\n\
+         o.y = { x = ${?o.y} }\no.y = ${?o.y.z}\no.y.q = ${?o.x}\n",
+        r#"{"o": {"x": {"x": 2, "y": {"z": {"x": 2, "y": {}}, "x": 2, "y": {}, "q": 2}},
+            "y": {"z": {"x": 2, "y": {}}, "x": 2, "y": {}, "q": 2}}}"#,
     );
 }
 
-/// rs.hocon#203 review: a ring of array or string substitutions written twice
-/// doubles its value on every lap. The budget is charged as each substitution
-/// result is produced, so it stops while the value is being built (a model of
-/// the 16-key array ring reaches 17 billion nodes) instead of after the field.
-#[test]
-fn issue199_doubling_rings_are_an_error() {
-    if waits_for_rs_c("issue199_doubling_rings_are_an_error") {
-        return;
+fn limited(name: &str, src: &str) {
+    match hocon::parse(src) {
+        Err(HoconError::Resolve(e)) => {
+            assert_eq!(e.kind, ResolveErrorKind::ResolutionLimit, "{name}: {e}");
+            assert!(
+                e.message
+                    .starts_with("resolution limit exceeded after a cycle break: "),
+                "{name}: {e}"
+            );
+        }
+        Err(e) => panic!("{name}: unexpected error {e}"),
+        Ok(_) => panic!("{name}: expected the limit"),
     }
-    for (name, element) in [("array", "[${?a%}, ${?a%}]"), ("string", "${?a%}${?a%}x")] {
+}
+
+/// rs.hocon#203 review: a ring of string substitutions written twice doubles
+/// its value on every lap. The weight limit (resolution-model §10.3) stops it
+/// while the value is being built. The same ring of lists builds 98,271
+/// weight units, a tenth of its limit, and loads.
+#[test]
+fn issue199_doubling_rings() {
+    let ring = |element: &str| -> String {
         let n = 16;
-        let ring: String = (0..n)
+        (0..n)
             .map(|i| {
                 format!(
                     "a{i} = {}\n",
                     element.replace('%', &((i + 1) % n).to_string())
                 )
             })
-            .collect();
-        let src = format!("{ring}{ring}");
-        let err = hocon::parse(&src).expect_err(name);
-        assert!(
-            err.to_string().contains("resolved value too large"),
-            "{name}: unexpected error: {err}"
-        );
-    }
+            .collect::<String>()
+            .repeat(2)
+    };
+    limited("string", &ring("${?a%}${?a%}x"));
+    hocon::parse(&ring("[${?a%}, ${?a%}]")).expect("the list ring loads");
 }
 
-/// rs.hocon#203 review (resource exhaustion after a cut): a cut substitution
-/// resolves to nothing, which is never cached, so sibling references
-/// re-explore whole subtrees (11 s of CPU for 4 lines, days for longer ones);
-/// a dense cycle nests ×2 per key; padding inflated the value budget into
-/// gigabytes. The post-cut work budget, nesting cap and value-budget cap turn
-/// each into a prompt error. All of these aborted with a stack overflow
-/// before the guard.
+/// rs.hocon#203 review (resource exhaustion after a cut): a substitution that
+/// broke a cycle is resolved again by its sibling references, so a dense web
+/// of cycles explores ever more. The lookup limit stops it. Two keys reading
+/// each other eight times need 133 lookups and load.
 #[test]
 fn issue199_post_cut_resource_bounds() {
-    if waits_for_rs_c("issue199_post_cut_resource_bounds") {
-        return;
-    }
     let refs = |key: &str, n: usize| format!("${{?{key}}}").repeat(n);
-    let w8 = format!(
-        "a = {a}\nb = {b}\na = {a}\nb = {b}\n",
-        a = refs("b", 8),
-        b = refs("a", 8)
+    check(
+        &format!("a = {}\nb = {}\n", refs("b", 8), refs("a", 8)).repeat(2),
+        "{}",
     );
     let keys: Vec<String> = (0..10).map(|i| format!("k{i}")).collect();
+    let all: String = keys.iter().map(|k| refs(k, 1)).collect();
     let dense: String = keys
         .iter()
-        .map(|k| {
-            format!(
-                "{k} = {}\n",
-                keys.iter()
-                    .map(|o| format!("${{?{o}}}"))
-                    .collect::<String>()
-            )
-        })
-        .collect();
-    let pad = format!("pad = [{}]\n", vec!["1"; 10_000].join(","));
-    let ring: String = (0..16)
-        .map(|i| format!("a{i} = ${{?a{n}}}${{?a{n}}}x\n", n = (i + 1) % 16))
-        .collect();
-    // A chain of long keys in progress makes every snapshot expensive to
-    // build and compare (120 keys of 2,000 chars took 20 s before the
-    // snapshot cost was charged to the post-cut work budget).
+        .map(|k| format!("{k} = {all}\n"))
+        .collect::<String>()
+        .repeat(2);
+    limited("dense cycle", &dense);
+    // The same behind a chain of long keys, all of them in progress.
     let long: Vec<String> = (0..120)
         .map(|i| format!("k{i}{}", "x".repeat(2000)))
         .collect();
@@ -222,39 +199,10 @@ fn issue199_post_cut_resource_bounds() {
         .map(|w| format!("{} = ${{?{}}}\n", w[0], w[1]))
         .collect();
     chain += &format!("{} = ${{?k0}}\n", long[119]);
-    let cases = [
-        (
-            "long-key chain into a dense cycle",
-            format!("{chain}{dense}{dense}"),
-            "too complex",
-        ),
-        ("wide refs", w8, "too complex"),
-        ("dense cycle", format!("{dense}{dense}"), "too complex"),
-        (
-            "padded string ring",
-            format!("{pad}{ring}{ring}"),
-            "too large",
-        ),
-    ];
-    // The nesting cap allows 1,000 nested substitutions; a debug build's
-    // frames need more than the 2 MiB a test thread gets by default.
-    std::thread::Builder::new()
-        .stack_size(64 << 20)
-        .spawn(move || {
-            for (name, src, want) in cases {
-                let err = hocon::parse(&src).expect_err(name);
-                assert!(
-                    err.to_string().contains(want),
-                    "{name}: unexpected error: {err}"
-                );
-            }
-        })
-        .unwrap()
-        .join()
-        .unwrap();
+    limited("long-key chain into a dense cycle", &(chain + &dense));
 }
 
-/// The value budget only applies after the guard has cut a cycle, so large
+/// The limits count only after a cycle break, so large
 /// acyclic configs that load today are never charged: an exponential chain of
 /// references and a deeply nested object.
 #[test]
