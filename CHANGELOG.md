@@ -137,7 +137,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (#220, #228), which closes
   [#230](https://github.com/o3co/rs.hocon/issues/230). A chain of different
   keys that each nest the one before (`a1 = [${a0}]`, `a2 = [${a1}]`, …) has
-  no limit, as before: a long enough one still exhausts the thread's stack
+  no limit, as before: a long enough one still exhausts the thread's stack.
+  The same holds for a key inside a concatenated object
+  (`a = ${?b} { x = [${a.x}] }`, repeated), which was a resolve error before
   ([#245](https://github.com/o3co/rs.hocon/issues/245)). rs#199's post-cut bounds ("substitution
   cycle too complex", "resolved value too large") are gone: the resolution
   model terminates by itself. **develop has no general limit on the work a

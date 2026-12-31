@@ -173,6 +173,11 @@ impl DSlot {
 /// x`, `a = ${a} [x]`) adds nothing: the resolver walks those stacks on a
 /// heap-allocated stack of its own, at any length.
 ///
+/// The count is per key's stack, at parse time. It does not see a key inside
+/// an object that is a concatenation's piece (`a = ${?b} {x = [${a.x}]}`), nor
+/// a chain that [`merge_trees`] joins from two documents; those are as
+/// unbounded as a chain of different keys (rs#245).
+///
 /// This bound is deliberately conservative and is not the resolution model's:
 /// §10.3 (rs-C) replaces it. It lives here alone, so that change is one spot.
 pub(crate) struct ChainGuard;
