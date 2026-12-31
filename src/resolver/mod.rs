@@ -85,7 +85,7 @@ pub fn merge_unresolved(receiver: ResObj, fallback: ResObj) -> ResObj {
             // is discarded into prior rather than merged).
             let has_barrier = recv_priors
                 .get(&k)
-                .map(|p| !matches!(p, ResolverValue::Obj(_)))
+                .map(|p| !matches!(**p, ResolverValue::Obj(_)))
                 .unwrap_or(false);
 
             if let (ResolverValue::Obj(_), ResolverValue::Obj(_)) = (&rv, existing) {
@@ -129,9 +129,11 @@ pub fn merge_unresolved(receiver: ResObj, fallback: ResObj) -> ResObj {
     result
 }
 
-/// Record a displaced fallback value as `result.prior_values[k]` (or_insert
-/// semantics — only when no prior is already recorded), folded self-ref-free
-/// first. go.hocon#134: after the `+=` desugar a fallback's `+=` value is a
+/// Record a displaced fallback value as `result.prior_values[k]`, folded
+/// self-ref-free first. It replaces the fallback's own older prior, which it
+/// hides (`a.x = 9`, `a = 5`), unless it may turn out undefined (`a = ${?U}`):
+/// one slot cannot hold both, and then the older one is the safer to keep.
+/// go.hocon#134: after the `+=` desugar a fallback's `+=` value is a
 /// `${?k} [...]` self-ref concat; recording it raw makes the receiver's `${?k}`
 /// follow a prior that still contains `${?k}`, so the chain never bottoms out
 /// (the fallback's element is dropped — `items += "r"`.with_fallback(`items +=
@@ -140,11 +142,14 @@ pub fn merge_unresolved(receiver: ResObj, fallback: ResObj) -> ResObj {
 /// resolve to its own base so the receiver accumulates onto it. Mirrors the fold
 /// discipline `deep_merge_res_obj_into` already applies on the include path.
 fn save_fallback_prior(result: &mut types::ResObj, k: &str, prior: types::ResolverValue) {
-    if result.prior_values.contains_key(k) {
+    let below = result.prior_values.get(k).cloned();
+    if below.is_some() && prior.may_be_undefined() {
         return;
     }
-    if let Some(folded) = fold_self_ref::fold_or_skip_prior(&prior, k, None) {
-        result.prior_values.insert(k.to_string(), folded);
+    if let Some(folded) = fold_self_ref::fold_or_skip_prior(&prior, k, below.as_deref()) {
+        result
+            .prior_values
+            .insert(k.to_string(), std::sync::Arc::new(folded));
     }
 }
 

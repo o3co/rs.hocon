@@ -30,9 +30,9 @@ fn obj_with(key: &str, val: ResolverValue) -> ResolverValue {
 fn set_prior_stores_and_retrieves() {
     let mut o = ResObj::new();
     o.fields.insert("a".into(), scalar("current"));
-    o.prior_values.insert("a".into(), scalar("old"));
+    o.prior_values.insert("a".into(), scalar("old").into());
     let prior = o.prior_values.get("a").expect("expected prior");
-    match prior {
+    match &**prior {
         ResolverValue::Resolved(HoconValue::Scalar(sv)) => assert_eq!(sv.raw, "old"),
         other => panic!("unexpected prior {:?}", other),
     }
@@ -52,7 +52,7 @@ fn merge_unresolved_receiver_wins_captures_prior() {
         Some(ResolverValue::Resolved(HoconValue::Scalar(sv))) => assert_eq!(sv.raw, "current"),
         other => panic!("expected current, got {:?}", other),
     }
-    match merged.prior_values.get("a") {
+    match merged.prior_values.get("a").map(|p| &**p) {
         Some(ResolverValue::Resolved(HoconValue::Scalar(sv))) => assert_eq!(sv.raw, "old"),
         None => panic!("expected prior to be captured"),
         other => panic!("unexpected prior {:?}", other),

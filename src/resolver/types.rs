@@ -3,6 +3,7 @@ use crate::value::HoconValue;
 use indexmap::IndexMap;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 // ---- Include cycle detection key ----
 
@@ -127,6 +128,42 @@ pub struct SubstPlaceholder {
     pub prefix_len: usize,
 }
 
+impl ResolverValue {
+    /// See [`ResObj::is_plain`].
+    pub fn is_plain(&self) -> bool {
+        match self {
+            ResolverValue::Resolved(_) => true,
+            ResolverValue::Obj(o) => o.is_plain(),
+            // Text such as `10 s`. A concatenation of objects merges with
+            // the value below it, and a mixed one is an error.
+            ResolverValue::Concat(c) => c
+                .nodes
+                .iter()
+                .all(|n| matches!(n, ResolverValue::Resolved(HoconValue::Scalar(_)))),
+            ResolverValue::UnresolvedArray(items) => items.iter().all(ResolverValue::is_plain),
+            ResolverValue::Subst(_) => false,
+        }
+    }
+}
+
+/// `key`'s object is about to be merged over in place: drop what is saved below
+/// it if that is out of date. An object saved there is part of the merged one
+/// already, and any other settled value is hidden by it. A substitution or
+/// concatenation (`b = ${x}` before `b.c = 1`) stays: it may still give an
+/// object to merge with.
+pub(crate) fn drop_merged_prior(priors: &mut IndexMap<String, Arc<ResolverValue>>, key: &str) {
+    if priors.get(key).is_some_and(|p| !p.may_be_undefined()) {
+        priors.shift_remove(key);
+    }
+}
+
+impl ResolverValue {
+    /// Whether only resolving tells if there is a value (and of what kind).
+    pub(crate) fn may_be_undefined(&self) -> bool {
+        matches!(self, ResolverValue::Subst(_) | ResolverValue::Concat(_)) && !self.is_plain()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ConcatPlaceholder {
     pub nodes: Vec<ResolverValue>,
@@ -141,7 +178,10 @@ pub struct ConcatPlaceholder {
 #[derive(Debug, Clone, Default)]
 pub struct ResObj {
     pub fields: IndexMap<String, ResolverValue>,
-    pub prior_values: IndexMap<String, ResolverValue>,
+    /// Each key's previous value. Shared, not copied: a saved object holds the
+    /// saved values of its own keys, so copying them doubled the tree with
+    /// every level of nesting.
+    pub prior_values: IndexMap<String, Arc<ResolverValue>>,
     /// Keys whose net value in THIS object was established by an explicit
     /// non-self-referential assignment (`k = [...]`), i.e. a reset rather than
     /// a `+=`/self-ref append. Used by `deep_merge_res_obj_into` to decide
@@ -154,5 +194,14 @@ pub struct ResObj {
 impl ResObj {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether the object, saved previous values included, holds no
+    /// substitution, and no concatenation other than text. Merging one such
+    /// object over another needs no saved copy of the lower one: every key of it is in the result,
+    /// none can end up undefined, and nothing in either looks back.
+    pub fn is_plain(&self) -> bool {
+        self.fields.values().all(ResolverValue::is_plain)
+            && self.prior_values.values().all(|v| v.is_plain())
     }
 }

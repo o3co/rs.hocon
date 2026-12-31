@@ -686,6 +686,9 @@ pub(crate) fn subst_full_key(sp: &SubstPlaceholder) -> String {
 /// avoids using it for pure additions so an already-folded prior is not saved
 /// and folded again on a later field.
 pub(crate) fn fold_nested_self_refs(v: &ResolverValue, path_prefix: &[String]) -> ResolverValue {
+    if v.is_plain() {
+        return v.clone();
+    }
     if let ResolverValue::Obj(o) = v {
         let mut new_fields = indexmap::IndexMap::new();
         for (k, field_val) in &o.fields {
