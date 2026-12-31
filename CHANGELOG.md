@@ -76,6 +76,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `o.a = "x"`, `o.prev = 0`, `o.a = ${?o.a}bar`,
     `o = {a = 1, prev = ${?o}}` was `o.prev.a = "xbar"`, now
     `o.prev = {a: 1, prev: 0}`.
+  - A key that reads a self-referential key written elsewhere gets that key's
+    value: `out = ${a.b}`, `a.b = [1]`, `a.b += 2`, `a.c = 0` gives
+    `out = [1, 2]` ([#236](https://github.com/o3co/rs.hocon/issues/236)), and
+    `b = ${x}` stays below however many lines add to `b`. Both were fixed on
+    1.14.x in 1.14.5.
   - `with_fallback` keeps the receiver's keys first at every merged level,
     and a look-back in the receiver sees the fallback's value (E12, dr31 /
     dr32).
