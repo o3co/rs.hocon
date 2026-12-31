@@ -3,6 +3,7 @@
 [![Crates.io](https://img.shields.io/crates/v/hocon-parser.svg)](https://crates.io/crates/hocon-parser)
 [![docs.rs](https://docs.rs/hocon-parser/badge.svg)](https://docs.rs/hocon-parser)
 [![CI](https://github.com/o3co/rs.hocon/actions/workflows/test.yml/badge.svg)](https://github.com/o3co/rs.hocon/actions/workflows/test.yml)
+[![HOCON conformance](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/o3co/rs.hocon/hocon-badge/hocon.json)](https://github.com/o3co/rs.hocon/actions/workflows/hocon-conformance.yml)
 [![codecov](https://codecov.io/gh/o3co/rs.hocon/branch/develop/graph/badge.svg)](https://codecov.io/gh/o3co/rs.hocon)
 [![License](https://img.shields.io/crates/l/hocon-parser.svg)](LICENSE)
 
