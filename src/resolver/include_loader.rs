@@ -94,12 +94,30 @@ pub(crate) fn load_include_sources(
     }
 }
 
+/// The path that identifies an included file in the include stack: its real
+/// directory plus the file name as written, so that a cycle through `..`
+/// (`sub/../sub/b.conf`) or a linked directory meets the same entry again.
+/// The file name is not followed if it is a link: a linked file resolves its
+/// own includes against the directory the link is in, so it can end where the
+/// file it points to does not. A chain always ends, because there are only so
+/// many real directories and names.
+fn include_identity(candidate: &std::path::Path) -> std::path::PathBuf {
+    let (Some(dir), Some(name)) = (candidate.parent(), candidate.file_name()) else {
+        return candidate.to_path_buf();
+    };
+    match fs::canonicalize(dir) {
+        Ok(dir) => dir.join(name),
+        // No such directory: reading the file fails right after.
+        Err(_) => candidate.to_path_buf(),
+    }
+}
+
 fn load_single_include(
     candidate: &std::path::Path,
     opts: &InternalResolveOptions,
 ) -> Result<Source, ResolveError> {
     // Circular include detection — check against IncludeKey::Path entries
-    let candidate_key = IncludeKey::Path(candidate.to_path_buf());
+    let candidate_key = IncludeKey::Path(include_identity(candidate));
     if opts.include_stack.contains(&candidate_key) {
         return Err(ResolveError {
             kind: ResolveErrorKind::Other,

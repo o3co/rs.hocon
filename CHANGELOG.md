@@ -174,6 +174,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **BREAKING: an include cycle through a `..` path is now an error
+  ([#192](https://github.com/o3co/rs.hocon/issues/192)).** With `a.conf`
+  including `sub/b.conf` and that file including `../a.conf`, the cycle was
+  not seen, because each round spelled the path differently
+  (`sub/../sub/../…`). The files were read again until the path was too long
+  for the system, and the last include was then dropped as missing. It is now
+  `circular include`, as other include cycles are. **Workaround**: remove one
+  of the two includes.
+
 - **A `\uXXXX` surrogate-pair escape in a quoted string is now one character
   ([xx.hocon#134](https://github.com/o3co/xx.hocon/issues/134)).**
   `"\uD83D\uDE00"` reads as U+1F600, as in Lightbend and JSON, in values,
