@@ -209,6 +209,45 @@ fn what_a_partial_resolve_with_left_is_a_document_of_its_own() {
     }
 }
 
+/// Lightbend has no answer here (ConfigException.BugOrBroken).
+#[test]
+fn pieces_that_do_not_join_yet_are_kept() {
+    for (receiver, src, fallback, want) in [
+        // never joined: a later value hides it
+        (
+            "x = ${a}[1]\nx = ${b}\ny = ${m}",
+            "a = 2\nb = 5",
+            "m = 3",
+            r#"{"m":3,"x":5,"y":3}"#,
+        ),
+        // joined once the object can be read as a list
+        (
+            "x = ${l}{0 = 1, 0 = ${m}}",
+            "l = [7]",
+            "m = 2",
+            r#"{"m":2,"x":[7,2]}"#,
+        ),
+    ] {
+        let left = deferred(receiver)
+            .resolve_with(&source(src), partly())
+            .unwrap();
+        let got = left.with_fallback(&source(fallback)).resolve(opts());
+        assert_eq!(json(got), want, "{receiver:?} with {src:?}");
+    }
+}
+
+#[test]
+fn a_value_used_twice_is_not_changed_by_what_is_written_on_it() {
+    let left = deferred("x = ${o}{j = 1}\nx.k = 5\nx.l.a = 6\ny = ${o}\nz = ${m}")
+        .resolve_with(&source("o = {k = 1, l = {a = 1}}"), partly())
+        .unwrap();
+    let got = left.with_fallback(&source("m = 2")).resolve(opts());
+    assert_eq!(
+        json(got),
+        r#"{"m":2,"x":{"j":1,"k":5,"l":{"a":6}},"y":{"k":1,"l":{"a":1}},"z":2}"#
+    );
+}
+
 /// o3co/rs.hocon#255: no key and no value of the source is read later.
 #[test]
 fn a_partial_result_does_not_remember_the_source() {
