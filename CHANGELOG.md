@@ -42,8 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   memo of abandoned work is discarded).
 
   **Inputs that now error** (as in Lightbend 1.4.10), with workarounds:
-  - A required `${a}` whose target an undefined optional removed (`a = 1`,
-    `a = ${?unset}`, `b = ${a}`), also through an include or a path. Before,
+  - A required `${a}` whose target an undefined optional removed
+    (`a = ${?unset}`, `b = ${a}`), also through an include or a path. Before,
     the reference was dropped silently. **Workaround**: `${?a}`, or give the
     optional a default.
   - A self-reference *inside* a list or object entry reads the whole field,
