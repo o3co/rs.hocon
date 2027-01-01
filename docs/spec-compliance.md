@@ -268,7 +268,7 @@ same item descriptions verbatim.
 ## S11. Path expressions
 
 - **S11.1** `.` outside quoted is a path separator — §Path expressions (L483)
-  tests: src/parser.rs:1290 (parses_dot_notation_keys); tests/integration_test.rs:148 (parse_dot_notation)
+  tests: src/parser.rs:1290 (parses_dot_notation_keys); tests/integration_test.rs:148 (parse_dot_notation); tests/whitespace_next_to_dot_in_substitution.rs
   status: ✅
 - **S11.2** `.` inside quoted is literal — §Path expressions (L484)
   tests: src/parser.rs:1296 (does_not_split_quoted_keys); tests/integration_test.rs:186 (test_quoted_path_lookup)

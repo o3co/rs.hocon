@@ -664,6 +664,10 @@ fn parse_subst_body(
     let mut cur_line = 0usize;
     let mut cur_col = 0usize;
 
+    // Whitespace not yet known to belong to the path. What follows the `${` and
+    // what precedes the `}` or a `[]` suffix does not; any other, next to a dot
+    // too, is part of the path element it touches, as in a key (E13,
+    // resolution-model §1.3, xx.hocon#199).
     let mut pending_ws = String::new();
     let mut segments: Vec<Segment> = Vec::new();
     // Track last-seen DOT position for trailing-dot error reporting.
@@ -694,7 +698,7 @@ fn parse_subst_body(
                 // QUOTED token
                 let q_line = start_line; // all on same conceptual line (no literal newlines allowed)
                 let q_col = *col;
-                if cur_started {
+                if cur_started || last_dot.is_some() {
                     cur_text.push_str(&pending_ws);
                 }
                 pending_ws.clear();
@@ -720,7 +724,9 @@ fn parse_subst_body(
                 // either (consistent with the value-position rule and
                 // rs.hocon's unquoted-only token model — see
                 // docs/spec-compliance.md §S8.6).
-                if ch == '-' && !cur_started {
+                // Whitespace after a dot starts the segment, so a `-` behind it
+                // does not.
+                if ch == '-' && !cur_started && (last_dot.is_none() || pending_ws.is_empty()) {
                     let next = chars.get(*pos + 1).copied().unwrap_or('\0');
                     if !next.is_ascii_digit() {
                         let after = if next == '\0' {
@@ -740,7 +746,7 @@ fn parse_subst_body(
                 }
                 // UNQUOTED token: read a run of unquoted chars
                 let uq_col = *col;
-                if cur_started {
+                if cur_started || last_dot.is_some() {
                     cur_text.push_str(&pending_ws);
                 }
                 pending_ws.clear();
@@ -758,14 +764,19 @@ fn parse_subst_body(
             '.' => {
                 // DOT: flush current segment (or error if not started)
                 let dot_col = *col;
-                pending_ws.clear();
                 if !cur_started {
-                    return Err(ParseError {
-                        message: "empty segment in path".into(),
-                        line: start_line,
-                        col: dot_col,
-                    });
+                    if last_dot.is_none() || pending_ws.is_empty() {
+                        return Err(ParseError {
+                            message: "empty segment in path".into(),
+                            line: start_line,
+                            col: dot_col,
+                        });
+                    }
+                    // Only whitespace between two dots: an element of its own.
+                    (cur_line, cur_col) = (start_line, dot_col);
                 }
+                cur_text.push_str(&pending_ws);
+                pending_ws.clear();
                 segments.push(Segment {
                     text: std::mem::take(&mut cur_text),
                     line: cur_line,
