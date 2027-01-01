@@ -160,7 +160,7 @@ same item descriptions verbatim.
   tests: tests/integration_test.rs:449 (unquoted_forbids_spec_special_chars); tests/issue68_path_empty_segment.rs (backtick, value/key/mid-token + quoted-string guard); tests/testdata/hocon/unquoted-forbidden/ (fixtures)
   status: ✅ (`:` / `=` after a value were read as text until rs.hocon#212; backtick was accepted until xx.hocon#68 — the ✅ predating that fix was unverified for this member of the forbidden set)
 - **S8.2** `//` inside an unquoted string starts a comment — §Unquoted strings (L248)
-  tests: src/lexer.rs:965 (skips_slash_comments_keeps_newline)
+  tests: src/lexer.rs:965 (skips_slash_comments_keeps_newline); tests/comment_start_in_substitution.rs (inside `${…}`)
   status: ✅
 - **S8.3** Initial token `true`/`false`/`null` parsed as keyword — §Unquoted strings (L250)
   tests: src/parser.rs:1320 (parses_boolean_and_null); tests/testdata/hocon/equiv01/original.json (fixture)
@@ -268,7 +268,7 @@ same item descriptions verbatim.
 ## S11. Path expressions
 
 - **S11.1** `.` outside quoted is a path separator — §Path expressions (L483)
-  tests: src/parser.rs:1290 (parses_dot_notation_keys); tests/integration_test.rs:148 (parse_dot_notation)
+  tests: src/parser.rs:1290 (parses_dot_notation_keys); tests/integration_test.rs:148 (parse_dot_notation); tests/whitespace_next_to_dot_in_substitution.rs
   status: ✅
 - **S11.2** `.` inside quoted is literal — §Path expressions (L484)
   tests: src/parser.rs:1296 (does_not_split_quoted_keys); tests/integration_test.rs:186 (test_quoted_path_lookup)

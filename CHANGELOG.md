@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING: `//` outside quotes inside `${…}` is a parse error
+  ([xx.hocon#200](https://github.com/o3co/xx.hocon/issues/200)),** as in
+  Lightbend: it starts a comment, so nothing closes the substitution. It used
+  to be read as part of the path, so `${?x//y}` was silently undefined.
+  **Workaround**: quote the path element, `${?"x//y"}`.
+- **BREAKING: whitespace next to a dot inside `${…}` is part of the path
+  ([xx.hocon#199](https://github.com/o3co/xx.hocon/issues/199)),** as in
+  Lightbend and as in a key: `${a . b}` is `"a "." b"`, which finds what
+  `a . b = 1` sets. It used to be dropped, so the reference read `a.b`. What
+  follows the `${` and precedes the `}` is still dropped. **Workaround**: write
+  `${a.b}`.
 - **BREAKING: `resolve_with` looks substitutions up in the source only
   ([xx.hocon#202](https://github.com/o3co/xx.hocon/issues/202)),** as
   Lightbend does. It used to look in the receiver first: with the receiver
