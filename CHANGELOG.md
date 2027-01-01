@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.14.6] - 2027-01-01
+
+**Patch.** Overriding several keys of one object from the environment no
+longer loses the defaults of the variables that are not set. A config that had
+lost a default this way gets it back, so its values can change. Not all such
+cases are fixed: the entry below lists those that can still lose the default.
+No API is added.
+
 ### Fixed
 
 - **Overriding several keys of one object from the environment lost the
@@ -1537,7 +1545,8 @@ A subset of these fixes change observable runtime behavior. The most likely user
 - Optional Serde deserialization support (`serde` feature flag)
 - Lightbend equivalence tests (equiv01 through equiv05)
 
-[Unreleased]: https://github.com/o3co/rs.hocon/compare/v1.14.5...HEAD
+[Unreleased]: https://github.com/o3co/rs.hocon/compare/v1.14.6...HEAD
+[1.14.6]: https://github.com/o3co/rs.hocon/compare/v1.14.5...v1.14.6
 [1.14.5]: https://github.com/o3co/rs.hocon/compare/v1.14.4...v1.14.5
 [1.14.4]: https://github.com/o3co/rs.hocon/compare/v1.14.3...v1.14.4
 [1.14.3]: https://github.com/o3co/rs.hocon/compare/v1.14.2...v1.14.3
