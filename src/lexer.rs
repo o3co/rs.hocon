@@ -260,7 +260,7 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
         if ch == '$' && peek(pos, 1) == '{' {
             pos += 2;
             col += 2;
-            let payload = parse_subst_body(&chars, &mut pos, &mut col, sl, sc)?;
+            let payload = parse_subst_body(&chars, &mut pos, &mut line, &mut col)?;
             // Reconstruct a canonical value string from segments. A segment
             // that would not lex back unquoted is quoted.
             let value = payload
@@ -294,47 +294,7 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
         if ch == '"' && peek(pos, 1) == '"' && peek(pos, 2) == '"' {
             pos += 3;
             col += 3;
-            let mut value = String::new();
-            let mut found_closing = false;
-            loop {
-                if pos >= chars.len() {
-                    break;
-                }
-                if chars[pos] == '"' {
-                    let mut quote_count = 0;
-                    while pos < chars.len() && chars[pos] == '"' {
-                        quote_count += 1;
-                        pos += 1;
-                        col += 1;
-                    }
-                    if quote_count >= 3 {
-                        for _ in 0..(quote_count - 3) {
-                            value.push('"');
-                        }
-                        found_closing = true;
-                        break;
-                    }
-                    for _ in 0..quote_count {
-                        value.push('"');
-                    }
-                    continue;
-                }
-                if chars[pos] == '\n' {
-                    line += 1;
-                    col = 1;
-                } else {
-                    col += 1;
-                }
-                value.push(chars[pos]);
-                pos += 1;
-            }
-            if !found_closing {
-                return Err(ParseError {
-                    message: "unterminated triple-quoted string".into(),
-                    line: sl,
-                    col: sc,
-                });
-            }
+            let value = read_triple_quoted_body(&chars, &mut pos, &mut line, &mut col, sl, sc)?;
             tokens.push(Token {
                 kind: TokenKind::TripleQuotedString,
                 value,
@@ -381,8 +341,6 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
             // at this site was removed by the E8 amendment; concat-
             // continuation cases like `${a}-bar` rely on the absence of
             // that reject to extend the unquoted run after a value-token.
-            // Path-element strict checks live elsewhere — see
-            // parse_subst_body (this file) and parse_key (parser.rs).
             let mut value = String::new();
             while pos < chars.len() && is_unquoted_continue(chars[pos], || peek(pos, 1)) {
                 value.push(chars[pos]);
@@ -539,18 +497,65 @@ fn read_quoted_body(
     Ok(value)
 }
 
+/// Read the body of a triple-quoted string, whose opening `"""` (at `open_line`,
+/// `open_col`) has been consumed.
+fn read_triple_quoted_body(
+    chars: &[char],
+    pos: &mut usize,
+    line: &mut usize,
+    col: &mut usize,
+    open_line: usize,
+    open_col: usize,
+) -> Result<String, ParseError> {
+    let mut value = String::new();
+    let mut found_closing = false;
+    loop {
+        if *pos >= chars.len() {
+            break;
+        }
+        if chars[*pos] == '"' {
+            let mut quote_count = 0;
+            while *pos < chars.len() && chars[*pos] == '"' {
+                quote_count += 1;
+                *pos += 1;
+                *col += 1;
+            }
+            if quote_count >= 3 {
+                for _ in 0..(quote_count - 3) {
+                    value.push('"');
+                }
+                found_closing = true;
+                break;
+            }
+            for _ in 0..quote_count {
+                value.push('"');
+            }
+            continue;
+        }
+        if chars[*pos] == '\n' {
+            *line += 1;
+            *col = 1;
+        } else {
+            *col += 1;
+        }
+        value.push(chars[*pos]);
+        *pos += 1;
+    }
+    if !found_closing {
+        return Err(ParseError {
+            message: "unterminated triple-quoted string".into(),
+            line: open_line,
+            col: open_col,
+        });
+    }
+    Ok(value)
+}
+
 /// Whether `t`, written unquoted inside `${...}`, lexes back to the one path
 /// segment `t`: non-empty, only `is_unquoted_subst_char` characters (so no
-/// HOCON whitespace, `.`, `"`, `\\`, `?`, `#`, `:` …), no `//`, and not
-/// starting with `-` unless a digit follows (S8.6), as `parse_subst_body`
-/// enforces.
+/// HOCON whitespace, `.`, `"`, `\\`, `?`, `#`, `:` …), and no `//`.
 fn lexes_unquoted_in_path(t: &str) -> bool {
-    let mut chars = t.chars();
-    match chars.next() {
-        None => false,
-        Some('-') if !chars.next().is_some_and(|c| c.is_ascii_digit()) => false,
-        Some(_) => t.chars().all(is_unquoted_subst_char) && !t.contains("//"),
-    }
+    !t.is_empty() && t.chars().all(is_unquoted_subst_char) && !t.contains("//")
 }
 
 /// `t` as a quoted path segment that lexes back to `t`: `\\` and `"` are
@@ -643,11 +648,11 @@ fn parse_literal_brackets(
 fn parse_subst_body(
     chars: &[char],
     pos: &mut usize,
+    line: &mut usize,
     col: &mut usize,
-    start_line: usize,
-    start_col: usize,
 ) -> Result<SubstPayload, ParseError> {
     // Assumes `${` already consumed. Position is at char after `{`.
+    let (start_line, start_col) = (*line, *col - 2);
 
     // START: check for optional sigil
     let optional = if *pos < chars.len() && chars[*pos] == '?' {
@@ -697,16 +702,20 @@ fn parse_subst_body(
             }
             '"' => {
                 // QUOTED token
-                let q_line = start_line; // all on same conceptual line (no literal newlines allowed)
-                let q_col = *col;
+                let (q_line, q_col) = (*line, *col);
                 if cur_started || last_dot.is_some() {
                     cur_text.push_str(&pending_ws);
                 }
                 pending_ws.clear();
-                *pos += 1;
-                *col += 1;
-                let decoded = read_quoted_body(chars, pos, col, q_line, q_col)?;
-                cur_text.push_str(&decoded);
+                let triple = chars[*pos..].starts_with(&['"', '"', '"']);
+                let opening = if triple { 3 } else { 1 };
+                *pos += opening;
+                *col += opening;
+                cur_text.push_str(&if triple {
+                    read_triple_quoted_body(chars, pos, line, col, q_line, q_col)?
+                } else {
+                    read_quoted_body(chars, pos, col, q_line, q_col)?
+                });
                 if !cur_started {
                     if last_dot.is_none() {
                         (cur_line, cur_col) = (q_line, q_col);
@@ -715,37 +724,6 @@ fn parse_subst_body(
                 }
             }
             ch if is_unquoted_subst_char(ch) => {
-                // S8.6 (HOCON.md L270–276) also applies to unquoted path
-                // segments inside ${...}: a segment beginning with '-' must be
-                // followed by a digit. Gate on `!cur_started` so the check
-                // fires only at **segment start** — a `-` that follows a
-                // quoted fragment in the same segment (e.g. `${"a"-foo}`
-                // resolving the key `"a-foo"` via quoted/unquoted concat) is
-                // not policed, mirroring how the existing `${"a"x}` flow
-                // builds `"ax"`. Digit-leading segments are not policed here
-                // either (consistent with the value-position rule and
-                // rs.hocon's unquoted-only token model — see
-                // docs/spec-compliance.md §S8.6).
-                // Whitespace after a dot starts the segment, so a `-` behind it
-                // does not.
-                if ch == '-' && !cur_started && (last_dot.is_none() || pending_ws.is_empty()) {
-                    let next = chars.get(*pos + 1).copied().unwrap_or('\0');
-                    if !next.is_ascii_digit() {
-                        let after = if next == '\0' {
-                            String::from("EOF")
-                        } else {
-                            format!("{:?}", next)
-                        };
-                        return Err(ParseError {
-                            message: format!(
-                                "unquoted path segment cannot begin with '-' unless followed by a digit (got '-' then {}, HOCON.md L270-276)",
-                                after
-                            ),
-                            line: start_line,
-                            col: *col,
-                        });
-                    }
-                }
                 // UNQUOTED token: read a run of unquoted chars
                 let uq_col = *col;
                 if cur_started || last_dot.is_some() {
@@ -754,7 +732,7 @@ fn parse_subst_body(
                 pending_ws.clear();
                 if !cur_started {
                     if last_dot.is_none() {
-                        (cur_line, cur_col) = (start_line, uq_col);
+                        (cur_line, cur_col) = (*line, uq_col);
                     }
                     cur_started = true;
                 }
@@ -764,7 +742,7 @@ fn parse_subst_body(
                         // substitution (xx.hocon#200).
                         return Err(ParseError {
                             message: "'//' starts a comment, which is not allowed inside ${...} (quote the path element to use '//' as text)".into(),
-                            line: start_line,
+                            line: *line,
                             col: *col,
                         });
                     }
@@ -780,7 +758,7 @@ fn parse_subst_body(
                 if !cur_started && (last_dot.is_none() || pending_ws.is_empty()) {
                     return Err(ParseError {
                         message: "empty segment in path".into(),
-                        line: start_line,
+                        line: *line,
                         col: dot_col,
                     });
                 }
@@ -793,8 +771,8 @@ fn parse_subst_body(
                 });
                 cur_started = false;
                 // The next element starts right after the dot, whitespace included.
-                (cur_line, cur_col) = (start_line, dot_col + 1);
-                last_dot = Some((start_line, dot_col));
+                (cur_line, cur_col) = (*line, dot_col + 1);
+                last_dot = Some((*line, dot_col));
                 *pos += 1;
                 *col += 1;
             }
@@ -814,7 +792,7 @@ fn parse_subst_body(
                 if !cur_started {
                     return Err(ParseError {
                         message: "empty segment before '[]' suffix in substitution".into(),
-                        line: start_line,
+                        line: *line,
                         col: *col,
                     });
                 }
@@ -825,7 +803,7 @@ fn parse_subst_body(
                                 "only ASCII space or tab allowed between substitution path and '[]' suffix (got {:?}, HOCON extra-spec E7)",
                                 w
                             ),
-                            line: start_line,
+                            line: *line,
                             col: *col,
                         });
                     }
@@ -840,13 +818,13 @@ fn parse_subst_body(
                 // E7-conformant pending_ws is intentionally discarded.
                 pending_ws.clear();
                 // Consume the literal `[]`.
-                parse_literal_brackets(chars, pos, col, start_line)?;
+                parse_literal_brackets(chars, pos, col, *line)?;
                 list_suffix = true;
                 // After `[]` the only legal next char is `}`.
                 if *pos >= chars.len() || chars[*pos] != '}' {
                     return Err(ParseError {
                         message: "expected '}' after '[]' in substitution".into(),
-                        line: start_line,
+                        line: *line,
                         col: *col,
                     });
                 }
@@ -862,7 +840,8 @@ fn parse_subst_body(
                 *col += 1;
             }
             '\n' => {
-                // LF inside ${...} is not allowed (unterminated substitution).
+                // LF outside a triple-quoted string is not allowed (unterminated
+                // substitution).
                 return Err(ParseError {
                     message: "unterminated substitution".into(),
                     line: start_line,
@@ -875,7 +854,7 @@ fn parse_subst_body(
                         "unexpected character in substitution path: {}",
                         other.escape_debug()
                     ),
-                    line: start_line,
+                    line: *line,
                     col: *col,
                 });
             }
@@ -1427,8 +1406,7 @@ mod tests {
     //     `123abc`) stay as strings.
     //   - `-` not followed by a digit is treated as the start of an unquoted
     //     run (the strict reject at the lexer was removed per E8).
-    // Path-element rules (substitution body, dotted key segments) remain
-    // strict — covered in tests/s8_unquoted_starts.rs.
+    // A path element, in a key or inside ${...}, may start with `-` too.
 
     #[test]
     fn e8_value_start_digit_leading_with_letters_is_string() {

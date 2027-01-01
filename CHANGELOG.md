@@ -20,6 +20,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `a . b = 1` sets. It used to be dropped, so the reference read `a.b`. What
   follows the `${` and precedes the `}` is still dropped. **Workaround**: write
   `${a.b}`.
+- **BREAKING: `"""…"""` inside `${…}` is a triple-quoted string
+  ([xx.hocon#204](https://github.com/o3co/xx.hocon/issues/204)),** as in
+  Lightbend and as anywhere else. It used to be read as the empty string `""`
+  followed by another quoted string, so `${"""a\nb"""}` named the key with a
+  newline; now it names the one with a backslash and an `n`. A newline and a
+  `"` may now be written in it, and `${"""a"}`, which used to be `${a}`, is a
+  parse error. `${"""a"""}` is still `${a}`. **Workaround**: write one pair of
+  quotes, `${"a\nb"}`.
+- **An unquoted path element inside `${…}` may start with `-`
+  ([xx.hocon#204](https://github.com/o3co/xx.hocon/issues/204)),** as in
+  Lightbend and as in a key: `${-b}` finds what `-b = 1` sets. It used to be a
+  parse error unless a digit followed the `-`.
 - **BREAKING: `resolve_with` looks substitutions up in the source only
   ([xx.hocon#202](https://github.com/o3co/xx.hocon/issues/202)),** as
   Lightbend does. It used to look in the receiver first: with the receiver
@@ -304,11 +316,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `"1.0"` are still 1. Workaround: remove the stray NEL or non-ASCII space.
 - **`tokenize`'s substitution token text now lexes back to the same path
   ([#215](https://github.com/o3co/rs.hocon/issues/215)).** The token's `value`
-  now quotes every segment that would not lex back unquoted: a segment that
-  contains HOCON whitespace or a character an unquoted path cannot hold, or
-  that starts with `-` with no digit after it. Before, it quoted only an empty
+  now quotes every segment that would not lex back unquoted: one that
+  contains HOCON whitespace or a character an unquoted path cannot hold. Before, it quoted only an empty
   segment, or one with `.`, `"`, `\`, a space, a tab, or whitespace at either end as `str::trim`
-  defines it. So `${"a:b"}`, `${"-a"}`, `${"a<NBSP>b"}` and `${"<BOM>a"}`
+  defines it. So `${"a:b"}`, `${"a<NBSP>b"}` and `${"<BOM>a"}`
   came out unquoted, and `${"a<NEL>"}` came out quoted. A quoted segment
   also escapes C0 controls (`\u00xx`); before, a tab or another control
   character was written raw. Parsing is unaffected: the parser reads the path

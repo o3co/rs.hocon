@@ -527,31 +527,11 @@ fn e8_plus_still_rejected_concat_continuation() {
     );
 }
 
-// ── Out-of-E8-scope strict checks (unchanged) ────────────────────────────────
+// ── Path elements ────────────────────────────────────────────────────────────
 //
-// The following rules apply to path-element composition (substitution body
-// paths and dotted key segments), not to value-position unquoted strings.
-// E8 amendment did not touch these — the strict rule is preserved.
+// S8.6 is a rule for values. A path element may start with `-`, in a key (E13)
+// and inside ${...} (xx.hocon#204; substitution_path_strings.rs).
 
-#[test]
-fn s8_6_subst_path_hyphen_no_digit_rejected() {
-    // Tightened to assert specifically a *parse-time* error, not a resolve-time
-    // one: a generic `is_err()` would also pass via an unresolved-substitution
-    // ResolveError, masking removal of the parse_subst_body check itself.
-    let result = hocon::parse_with_env("x = ${-foo}", &HashMap::new());
-    match result {
-        Err(hocon::HoconError::Parse(_)) => {} // ok — lex-time rejection
-        Err(other) => panic!(
-            "S8.6: ${{-foo}} must throw ParseError, got non-Parse variant: {:?}",
-            other
-        ),
-        Ok(_) => panic!("S8.6: ${{-foo}} substitution path must throw ParseError, parsed OK"),
-    }
-}
-
-// Regression: the parse_subst_body S8.6 check must fire only at **segment
-// start** (gated on `!cur_started`). Quoted+unquoted concat within a segment
-// — e.g. `${"a"-foo}` building key `"a-foo"` — must remain accepted.
 #[test]
 fn s8_6_subst_mid_segment_hyphen_after_quoted_allowed() {
     let input = r#"

@@ -172,13 +172,13 @@ same item descriptions verbatim.
   tests: tests/testdata/hocon/equiv01/unquoted.conf (fixture)
   status: ✅
 - **S8.6** Unquoted string cannot begin with `0-9` or `-` — §Unquoted strings (L270) *(spec wording is verbatim; the implementation follows the E8 / Lightbend reading — see status note below)*
-  tests: tests/s8_unquoted_starts.rs (xx.hocon fixtures: 29 success — us01–us14, us16, us17–us30 — and 1 error — us15; plus 4 path-rule regressions and 9 E8 explicit assertions); src/lexer.rs (E8 value-start positive tests for `-foo` and `123abc`)
+  tests: tests/s8_unquoted_starts.rs (xx.hocon fixtures: 29 success — us01–us14, us16, us17–us30 — and 1 error — us15; plus 3 path-rule regressions and 9 E8 explicit assertions); src/lexer.rs (E8 value-start positive tests for `-foo` and `123abc`); tests/substitution_path_strings.rs (path elements inside `${…}`)
   status: ✅ (post-E8 amendment) — xx.hocon E8 rewritten 2026-05-20 ([xx.hocon#31](https://github.com/o3co/xx.hocon/issues/31) / commit `dd102e8`) adopts Lightbend's pragmatic reading of HOCON.md L270-276 ("begin" = value-position begin, not token-position). rs.hocon now matches:
   - Value-start `-` not followed by a digit → unquoted text (was lex error). RFC 8259 JSON-number requires a digit after `-`; bare `-` / `-foo` therefore fall outside L270's disallow scope. Lightbend reference produces `{"a":"-foo"}` / `{"a":"-"}`.
   - Value-start digit-leading runs → coerced via i64-first then f64-fallback at the value layer (e.g. `a = 01` → `{"a": 1}` with normalized `raw = "1"`). rs.hocon has no separate `Number` token kind, so coercion happens at resolve time on the unquoted token in `parse_scalar_value` (src/parser.rs). F3 `01` BREAKING for `get_string("a")` callers (was `"01"` pre-E8, now `"1"`); typed getters and JSON serialization unaffected. The number-coercion entry gate also requires `-` to be followed by a digit, so Rust-specific tokens like `-inf` / `-nan` (which `f64::parse` accepts but Lightbend's `parseDouble` rejects) stay on the string path.
   - Concat-continuation after value-tokens (e.g. `b = ${a}-bar` → `"foo-bar"`) now accepted — the strict `-` reject at the main tokenize loop's unquoted-start branch has been removed (src/lexer.rs).
   - `+` rejection retained in both value-start and concat-continuation positions (HOCON `+=` operator reservation) — `+` is excluded from `is_unquoted_start`, so it cannot open a value or extend a prior token in concat position. The lexer hits the catch-all "unexpected character" branch.
-  - Path-element strict checks preserved (out of E8 scope): `parse_subst_body`'s segment-start `-` check (src/lexer.rs) and the per-segment check in `parse_key` (src/parser.rs) — these police path-element composition, not value-position unquoted strings. Tests `${-foo}` and `a.-foo = 1` still throw `ParseError`.
+  - S8.6 is a rule for values: a path element may start with `-`, in a key (E13, `a.-foo = 1`) and inside `${…}` (`${-foo}`, xx.hocon#204).
   - us15 `a = 1e+x`: E8 step 4 — number-lex (starting at a digit, `-digit` or `-.digit`) greedily consumes `[0-9.eE+-]`; outside quotes `+` is accepted only as the exponent sign of such a run that parses as a number, in values and in keys (S8.1), otherwise it is a reserved-character error (`parse_scalar_value` / `parse_key`, src/parser.rs), matching Lightbend 1.4.6. Pinned by `s8_6_every_fixture_matches_its_sidecar` (us15 override) and `plus_and_number_lex_match_lightbend` (the measured value / key / number-boundary table).
 - **S8.7** No escape sequences in unquoted strings — §Unquoted strings (L253)
   tests: src/lexer.rs:1381 (s8_7_backslash_is_rejected_in_unquoted_context)
@@ -190,7 +190,7 @@ same item descriptions verbatim.
 ## S9. Multi-line strings
 
 - **S9.1** `"""..."""` triple-quoted string — §Multi-line strings (L291)
-  tests: src/lexer.rs:1000 (tokenizes_triple_quoted_strings); tests/integration_test.rs:106 (parse_with_triple_quoted_string); tests/testdata/hocon/equiv05/triple-quotes.conf (fixture)
+  tests: src/lexer.rs:1000 (tokenizes_triple_quoted_strings); tests/integration_test.rs:106 (parse_with_triple_quoted_string); tests/testdata/hocon/equiv05/triple-quotes.conf (fixture); tests/substitution_path_strings.rs (inside `${…}`)
   status: ✅
 - **S9.2** Newlines and whitespace preserved literally — §Multi-line strings (L293)
   tests: src/lexer.rs:1000 (tokenizes_triple_quoted_strings); tests/s9_s13_lightbend_conformance.rs (leading-newline case); tests/testdata/hocon/equiv05/triple-quotes.conf (fixture)
