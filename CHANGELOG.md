@@ -7,6 +7,187 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING: an include that is not closed, or that is followed by
+  something else on its line, is a `HoconError::Parse`
+  ([xx.hocon#129](https://github.com/o3co/xx.hocon/issues/129)).** Most of
+  these used to load; Lightbend rejects them. In an
+  included file it is a `HoconError::Resolve` naming that file, as for any
+  other parse error there.
+  - Each `(` needs its `)`, and no more: `include required("x.conf"` and
+    `include required("x.conf"))` are errors.
+  - A newline, a `,`, a `}` or the end of the document must follow:
+    `include "x.conf" b = 2` is an error. **Workaround**: a comma or a newline
+    before `b`.
+- **BREAKING: `include required(file("x.conf"))` looks for `x.conf` in the
+  current directory ([#247](https://github.com/o3co/rs.hocon/issues/247)),**
+  as `include file("x.conf")` does and as Lightbend does. It used to look next
+  to the including file. An absolute path is not affected. **Workaround**:
+  `include required("x.conf")` for a file next to the including one.
+- **BREAKING: a new resolver — keep every assignment, and resolve `${}`
+  only when a value is taken out** (the o3co resolution model, xx.hocon
+  `docs/resolution-model.md`; the #67 window:
+  [xx.hocon#67](https://github.com/o3co/xx.hocon/issues/67), #115, #123,
+  #125–#128, #146, #150). Each key now keeps an ordered stack of all its
+  assignments, built at parse time with Lightbend's fallback rules, and a
+  substitution looks back at the part of its own field's stack below it,
+  instead of the single saved "prior" value the resolver kept before. rs now
+  gives every outcome py.hocon and ts.hocon give on the shared fixtures and
+  the model corpora, apart from five number getters on padded or fractional
+  strings (dr63–dr66, dr72; xx.hocon#171). Lightbend 1.4.10 is the oracle; where it gives no
+  deterministic answer, E23 decides (rule 0: a field with one assignment
+  makes no look-back; rule 1: a cycle that only an optional closes drops the
+  first optional further out than its closing substitution; rule 2: the
+  memo of abandoned work is discarded).
+
+  **Inputs that now error** (as in Lightbend 1.4.10), with workarounds:
+  - A required `${a}` whose target an undefined optional removed (`a = 1`,
+    `a = ${?unset}`, `b = ${a}`), also through an include or a path. Before,
+    the reference was dropped silently. **Workaround**: `${?a}`, or give the
+    optional a default.
+  - A self-reference *inside* a list or object entry reads the whole field,
+    not its earlier assignments, so it is a cycle (§3.2 W4: a list or an
+    object entry is resolved forward; only a substitution or a
+    concatenation entry looks back, W3):
+    - `a = ["init"]`, `a = [${a}, "x"]`: before `[["init"], "x"]`, now
+      `circular substitution: ${a}`;
+    - `o = { v = 1 }`, `o = { history = ${o}, v = 2 }`: before
+      `o.history.v = 1`, now `circular substitution: ${o}` (also through a
+      dotted path, `r.s = …`, and through an include).
+
+    `a = ${a} ["x"]` still gives `["init", "x"]`. **Workaround**: write the
+    look-back as a concatenation.
+  - A required self-reference with nothing below it is a cycle error
+    (§6.2, E23-am3): `a = ${?a}foo${a}` was "self-referential … no prior
+    value", now `circular substitution: ${a}`; `a = ${a}` alone is the same
+    cycle error (dr06).
+  - A cycle of optionals breaks where E23 rule 1 says (§6.3), and the
+    required reference that needed the dropped value is undefined (§7.2
+    step 4): `o = ${?k}z`, `o.y = ${?o.y}`, `k = ${?o.x}`, `k = ${k}z` was
+    `{k: "z", o: {}}`, now `could not resolve substitution: ${k}` (rs#199's
+    legal re-entry; the `o.y.z = ${?o.y.z}` form likewise).
+  - `+=` inside a list value (also inside an object that is a list element),
+    and an `include` with substitutions inside a list: a `ParseError`, as in
+    Lightbend's parser.
+  - Text after a list or an object in a concatenation, other than
+    whitespace, is now raised when the document is parsed (also with
+    `resolve_substitutions = false`), not only when it resolves.
+
+  **Values that change** (now Lightbend's, or E23's where Lightbend's
+  answer depends on key names):
+  - A stack of three or more assignments no longer loses its bottom layer,
+    and an included file keeps the including file's earlier values
+    (`a = [s]`, `include "inc.conf"` with `a += 0`: `["s", 0]`).
+  - A substituted object no longer hides its field's earlier assignments:
+    `b = {k = {d = 2}}`, `b = ${r}` with `r = {k = "", k = {c = 1}}` gives
+    `b.k = {c: 1, d: 2}`.
+  - A look-back through a merged field sees the lower layers:
+    `d { x = [] }`, `c = ${d}`, `c { x += 1, x += 2 }` gives
+    `c.x = [1, 2]`.
+  - An object written over a field merges into it key by key (§2.1 F5), a
+    key it writes as a scalar drops that key's earlier assignments (F2), and
+    a look-back in it sees only its own key's earlier assignments (§3.2 W3):
+    `o.a = "x"`, `o.prev = 0`, `o.a = ${?o.a}bar`,
+    `o = {a = 1, prev = ${?o}}` was `o.prev.a = "xbar"`, now
+    `o.prev = {a: 1, prev: 0}`.
+  - A key that reads a self-referential key written elsewhere gets that key's
+    value: `out = ${a.b}`, `a.b = [1]`, `a.b += 2`, `a.c = 0` gives
+    `out = [1, 2]` ([#236](https://github.com/o3co/rs.hocon/issues/236)), and
+    `b = ${x}` stays below however many lines add to `b`. Both were fixed on
+    1.14.x in 1.14.5.
+  - `with_fallback` keeps the receiver's keys first at every merged level,
+    and a look-back in the receiver sees the fallback's value (E12, dr31 /
+    dr32).
+
+  **Under `allow_unresolved`**: a field whose stack keeps an unresolved
+  entry stays unresolved as a whole, with every entry it kept (`a = ${U}`,
+  `a = {x = 1}`). A lookup that such a field cannot answer is
+  `HoconError::NotResolved` from `resolve()` itself, with `.path` the full
+  requested path, for `${?…}` as for `${…}` (`a = ${U}`, `a = {y = 1}`,
+  `b = ${?a.x}`; resolution-model §8.2 / J7). An object or a list that
+  merely holds an unresolved value is joined as usual, so
+  `x = {k = ${missing}}`, `y = ${x} [1, 2, 3]` is a type error (dr49).
+
+  **BREAKING: the scalar getters on a Config that is not resolved** follow
+  Lightbend's string getter (rs-D folded in; xx.hocon fixture-conventions
+  "Getter assertions"): an object, a list or a kept stack with an object on
+  top is a type error (`expected …`), any other value kept unresolved is not
+  resolved; a path passes through the top object of a kept stack where that
+  key's own value ignores fallbacks (`a = ${U}`, `a = {x = 1}`:
+  `get_i64("a.x")` is 1). **A path below a scalar or a list is now a type
+  error** (`expected …`, was "key not found";
+  [#218](https://github.com/o3co/rs.hocon/issues/218)); below `null` it is
+  still missing, as Lightbend's `ConfigException.Null`. `get` and `has`
+  are unchanged.
+
+  **`resolve_with`** still keeps only the receiver's keys. Where the
+  receiver's last assignment of a key is a substitution, the key now keeps
+  its whole resolved value, the source's fields included (`a = {x = 1}`,
+  `a = ${?u}` with a source `a = {y = 2}` gives `a = {x: 1, y: 2}`, was
+  `{x: 1}`), as in py.hocon and ts.hocon; the resolution model leaves this
+  open (§8.4).
+
+  **A sub-config taken out with `get_config` before resolving** keeps its
+  concatenations and every assignment of its keys, so it can be resolved
+  after `with_fallback`: from `p { x = ${u} suffix }`, `p` with a fallback
+  `u = ok` gives `x = "ok suffix"`. Before, `x` stayed an unresolved
+  placeholder in the result, with no error.
+
+  **Removed** (doc-hidden internals of `hocon::resolver`): `ResObj` with its
+  `prior_values` and `reset_keys`, `ResolverValue`, `SubstPlaceholder`,
+  `ConcatPlaceholder` and `merge_unresolved`. `build_tree` now returns a
+  `Tree` and `resolve_tree` takes `&Tree` and returns the root's fields;
+  errors are `HoconError`.
+
+  **Recursion and bounds**: the resolver keeps its nesting on the heap, and
+  the lazy objects it builds answer from a work list, so neither a chain of
+  look-backs nor an object concatenated onto its own field N times recurses
+  on the thread's stack, in any build profile: `+=` loads at any length, and
+  so does `o = ${?o} { k = … }`. What still recurses is a walk over one
+  value's own nesting (converting or dropping a result), and that is now
+  limited: **the value of a substitution may nest at most 256 levels**
+  (objects, lists, and what `allow_unresolved` keeps), so that inside
+  128 levels of a document it fits a 2 MiB thread in a debug build too.
+  (Included files and dotted keys can still add levels beyond those 128, as
+  before.) Past it the resolve fails with `resolved value nested too
+  deeply: more than 256 levels of objects and lists` at a substitution on
+  the chain. This covers a chain of keys that each nest the one before
+  (`a1 = [${a0}]`, `a2 = [${a1}]`, …), which had no limit and could abort the
+  process ([#245](https://github.com/o3co/rs.hocon/issues/245)); such a
+  chain of more than 256 keys that loaded on a large enough stack is now an
+  error. It replaces #228's limit, which counted the lines of one key that
+  refer to it anywhere but first, up to 1,000: a key whose value stays flat
+  (`a = [x] ${?a}`) now loads at any length, and one that nests
+  (`o = { prev = ${?o} }`) more than 256 levels is an error with the new
+  message, also where a later object hides some of those levels (#220,
+  [#230](https://github.com/o3co/rs.hocon/issues/230)).
+
+  **Limits after a cycle break** (resolution-model §10.3). Optional
+  substitutions that form a cycle (`a = ${?b}`, `b = ${?a}`) resolve, but a
+  dense web of them, or a ring that doubles its value on every lap, can need
+  unbounded work. From such a break until the outermost substitution around
+  it finishes, lookups and the values built are counted; the counts add up
+  over all such cycles of one resolve. A resolve may count at most 100,000
+  lookups, and 10,000 weight units per value of the document (a unit is a
+  value, or 16 bytes of a string). Past either it fails with a `ResolveError` whose new
+  field `kind` is `ResolveErrorKind::ResolutionLimit` and whose message
+  starts with `resolution limit exceeded after a cycle break`; every other
+  `ResolveError` has the kind `Other`. A document without such a cycle is
+  never limited; `x = ${?x}` and `${?ENV}` overrides are not such a cycle.
+
+  These replace rs#199's bounds ("substitution cycle too complex", "resolved
+  value too large"), which stayed on for the whole document after the first
+  cut:
+  - documents those bounds refused now load, for example two keys that read
+    each other eight times, a 16-key ring of lists, or a large document that
+    holds one harmless cycle;
+  - **a config that loaded can now be an error**: one whose cycles together
+    count more than 100,000 lookups. Examples are many small webs of cycles,
+    or `copy = ${app}` written before an `app` that holds a real cycle and
+    more than 100,000 substitutions (written after `app`, it loads). The old
+    work bound was 5,000,000 units.
+
 ### Fixed
 
 - **BREAKING: a dotted key counts towards the 128-level nesting limit
@@ -18,6 +199,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that `+=` puts its value in counts too. A dotted key also takes less stack:
   about 90 segments were enough to abort a debug build on a 2 MiB thread.
   **Workaround**: none; such keys are far deeper than any real config.
+- **BREAKING: a `:` or `=` after a value is now a parse error, as in
+  Lightbend ([#212](https://github.com/o3co/rs.hocon/issues/212), S8.1).**
+  `a = x:y`, `a = x=y`, `a = 1:2`, `a = [x:y]` and `b = ${a}:x` read the
+  character as part of the value; HOCON allows it only inside quotes. The
+  error points at the character. The form to look for in existing configs is
+  a search path extended without quotes, `path = ${path}:/extra`.
+  **Workaround**: quote the value (`a = "x:y"`), or the part with the
+  character (`path = ${path}":/extra"`).
+- **BREAKING: `-+= 2` and `-e+= 2` are now parse errors, as in Lightbend
+  ([#208](https://github.com/o3co/rs.hocon/issues/208)).** A `-` starts a
+  number there, and the number takes the `+`, as in `1+= 2`.
+  **Workaround**: write a space before `+=` (`- += 2`).
+- **BREAKING: an include cycle through a `..` path is now an error
+  ([#192](https://github.com/o3co/rs.hocon/issues/192)).** With `a.conf`
+  including `sub/b.conf` and that file including `../a.conf`, the cycle was
+  not seen, because each round spelled the path differently
+  (`sub/../sub/../…`). The files were read again until the path was too long
+  for the system, and the last include was then dropped as missing. It is now
+  `circular include`, as other include cycles are. **Workaround**: remove one
+  of the two includes.
 
 - **A `\uXXXX` surrogate-pair escape in a quoted string is now one character
   ([xx.hocon#134](https://github.com/o3co/xx.hocon/issues/134)).**

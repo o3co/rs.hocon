@@ -152,7 +152,7 @@ fn parse_dot_notation() {
 
 #[test]
 fn parse_self_referential_substitution() {
-    let config = parse("path = \"/usr\"\npath = ${path}:/extra").unwrap();
+    let config = parse("path = \"/usr\"\npath = ${path}\":/extra\"").unwrap();
     let path = config.get_string("path").unwrap();
     assert!(path.contains("/usr"));
     assert!(path.contains("/extra"));

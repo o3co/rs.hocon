@@ -12,16 +12,23 @@
 //! docs/resolution-model.md §0). Every fixture runner maps an rs.hocon error
 //! here, at the boundary, and compares the category exactly.
 //!
-//! rs.hocon raises an undefined substitution, a cycle, a concatenation of
-//! mismatched kinds (Lightbend's WrongType) and its own resolution bounds all
-//! as a `ResolveError`, told apart by the start of the message; an error that
-//! matches no category is `None`, which equals no expected category.
+//! rs.hocon raises an undefined substitution, a cycle and a concatenation of
+//! mismatched kinds (Lightbend's WrongType) all as a `ResolveError`, told
+//! apart by the start of the message; a resolution limit (§10.3) by the error's
+//! kind, which must come with the message §10.3 pins,
+//! [`RESOLUTION_LIMIT_MESSAGE`], and that message with no other kind. An error
+//! that matches no category is `None`, which equals no expected category.
 //!
 //! Include with `#[path = "common/category.rs"] mod category;`.
 
 #![allow(dead_code)]
 
-use hocon::{ConfigError, HoconError};
+use hocon::{ConfigError, HoconError, ResolveErrorKind};
+
+/// What a resolution-limit error's message contains (resolution-model
+/// §10.3: "The message must contain `resolution limit exceeded after a cycle
+/// break`").
+pub const RESOLUTION_LIMIT_MESSAGE: &str = "resolution limit exceeded after a cycle break";
 
 /// An error category of the fixtures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,18 +83,18 @@ pub fn of_hocon_error(e: &HoconError) -> Option<Category> {
         HoconError::Config(c) => of_config_error(c),
         HoconError::Resolve(r) => {
             let m = r.message.as_str();
-            if m.starts_with("could not resolve substitution: ${") {
+            let limit = r.kind == ResolveErrorKind::ResolutionLimit;
+            if limit != m.contains(RESOLUTION_LIMIT_MESSAGE) {
+                return None;
+            }
+            if limit {
+                Some(Category::ResolutionLimit)
+            } else if m.starts_with("could not resolve substitution: ${") {
                 Some(Category::Resolve)
             } else if m.starts_with("circular substitution: ") {
                 Some(Category::Cycle)
             } else if m.starts_with("value concatenation requires same-kind operands") {
                 Some(Category::Type)
-            } else if m.starts_with("substitution cycle too complex to resolve: ")
-                || m.starts_with("resolved value too large: ")
-            {
-                // rs.hocon's own bounds on a resolve: its resolution-limit
-                // class, though they do not fire where §10.3's limits do.
-                Some(Category::ResolutionLimit)
             } else {
                 None
             }
