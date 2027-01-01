@@ -12,6 +12,7 @@ use crate::resolver::types::InternalResolveOptions;
 use super::convert::from_hocon_map;
 use super::doc::{relativize, write, DConcat, DObj, DSlot, DSubst, DVal};
 use super::error::Error;
+use super::marks::Marks;
 
 /// Builds one document's tree. An included file is built on its own, from
 /// its own root, with its own options.
@@ -143,7 +144,7 @@ impl<'a> Builder<'a> {
         for src in sources {
             let tree = match src {
                 Source::Ast(ast, child_opts) => Builder::new(&child_opts).build(ast)?,
-                Source::Properties(fields) => from_hocon_map(&fields),
+                Source::Properties(fields) => from_hocon_map(&fields, &Marks::default()),
             };
             for (k, s) in tree.fields {
                 write(&mut included, &k, s);

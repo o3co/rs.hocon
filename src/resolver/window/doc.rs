@@ -143,7 +143,7 @@ impl DSlot {
     }
 
     /// §1.2: a stack ignores fallbacks when its last (bottom) entry does.
-    fn ignores_fallbacks(&self) -> bool {
+    pub(crate) fn ignores_fallbacks(&self) -> bool {
         self.stack[0].ignores_fallbacks()
     }
 }
@@ -199,7 +199,46 @@ pub(crate) fn write(obj: &mut DObj, k: &str, top: DSlot) {
 /// §8.3 `withFallback`: `fallback(receiver's root, fallback's root)` with the
 /// receiver's keys first at every level this call merges (§11 J4).
 pub(crate) fn merge_trees(receiver: &DObj, fallback: &DObj) -> DObj {
+    if receiver.flag {
+        // F2: an object taken out of a Config (`get_config`) is a root that
+        // may ignore fallbacks.
+        return receiver.clone();
+    }
     merge_obj(receiver.clone(), fallback.clone())
+}
+
+/// `resolve_with`: the receiver on top of the source it is resolved against.
+/// As [`merge_trees`], but the source is there to be looked up, not to fall
+/// back to: below an object of the receiver that ignores fallbacks, its keys
+/// are still readable. There it only adds keys; it does not stand in for a
+/// value the receiver writes.
+pub(crate) fn merge_over_source(receiver: &DObj, source: &DObj) -> DObj {
+    over_source(receiver.clone(), source.clone(), false)
+}
+
+fn over_source(t: DObj, e: DObj, ignores_fallbacks: bool) -> DObj {
+    let ignores_fallbacks = ignores_fallbacks || t.flag;
+    let mut out = t.fields;
+    for (k, mut es) in e.fields {
+        let Some(ts) = out.get_mut(&k) else {
+            out.insert(k, es);
+            continue;
+        };
+        match (ts.stack.as_mut_slice(), es.stack.as_mut_slice()) {
+            ([DVal::Obj(t)], [DVal::Obj(e)]) => {
+                *t = over_source(std::mem::take(t), std::mem::take(e), ignores_fallbacks);
+            }
+            _ if ignores_fallbacks => {}
+            _ => {
+                let top = std::mem::replace(ts, DSlot::one(DVal::List(Vec::new())));
+                *ts = merge_stack(top, es);
+            }
+        }
+    }
+    DObj {
+        fields: out,
+        flag: t.flag,
+    }
 }
 
 fn merge_obj(t: DObj, e: DObj) -> DObj {

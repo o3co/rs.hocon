@@ -382,20 +382,10 @@ impl Parser {
         let internal_opts = self.into_resolve_opts(env, opts.base_dir.clone());
 
         if opts.resolve_substitutions {
-            let value = resolver::resolve(ast, &internal_opts)?;
-            match value {
-                HoconValue::Object(fields) => {
-                    let mut cfg = Config::new(fields);
-                    cfg.parse_base_dir = opts.base_dir;
-                    cfg.origin_description = opts.origin_description;
-                    Ok(cfg)
-                }
-                _ => Err(HoconError::Parse(ParseError {
-                    message: "root must be an object".into(),
-                    line: 1,
-                    col: 1,
-                })),
-            }
+            let mut cfg = Config::new_resolved(resolver::resolve(ast, &internal_opts)?);
+            cfg.parse_base_dir = opts.base_dir;
+            cfg.origin_description = opts.origin_description;
+            Ok(cfg)
         } else {
             let tree = resolver::build_tree(ast, &internal_opts)?;
             Ok(Config::new_from_tree(
@@ -484,20 +474,10 @@ pub fn parse_string_with_options(input: &str, opts: ParseOptions) -> Result<Conf
 
     if opts.resolve_substitutions {
         // Fused path: phase 1 + phase 2.
-        let value = resolver::resolve(ast, &internal_opts)?;
-        match value {
-            HoconValue::Object(fields) => {
-                let mut cfg = Config::new(fields);
-                cfg.parse_base_dir = opts.base_dir;
-                cfg.origin_description = opts.origin_description;
-                Ok(cfg)
-            }
-            _ => Err(HoconError::Parse(ParseError {
-                message: "root must be an object".into(),
-                line: 1,
-                col: 1,
-            })),
-        }
+        let mut cfg = Config::new_resolved(resolver::resolve(ast, &internal_opts)?);
+        cfg.parse_base_dir = opts.base_dir;
+        cfg.origin_description = opts.origin_description;
+        Ok(cfg)
     } else {
         // Deferred path: phase 1 only.
         let tree = resolver::build_tree(ast, &internal_opts)?;
@@ -558,15 +538,7 @@ pub fn parse_file_with_env<P: AsRef<Path>>(
     if let Some(dir) = path.parent() {
         opts = opts.with_base_dir(dir.to_path_buf());
     }
-    let value = resolver::resolve(ast, &opts)?;
-    match value {
-        HoconValue::Object(fields) => Ok(Config::new(fields)),
-        _ => Err(HoconError::Parse(ParseError {
-            message: "root must be an object".into(),
-            line: 1,
-            col: 1,
-        })),
-    }
+    Ok(Config::new_resolved(resolver::resolve(ast, &opts)?))
 }
 
 /// S3.5 (HOCON.md L989-991): an array-root document is valid syntax, but the
@@ -593,15 +565,7 @@ pub fn parse_with_env(input: &str, env: &HashMap<String, String>) -> Result<Conf
     let ast = parser::parse_tokens(&tokens)?;
     reject_array_root(&ast, "input")?;
     let opts = resolver::InternalResolveOptions::new(env.clone());
-    let value = resolver::resolve(ast, &opts)?;
-    match value {
-        HoconValue::Object(fields) => Ok(Config::new(fields)),
-        _ => Err(HoconError::Parse(ParseError {
-            message: "root must be an object".into(),
-            line: 1,
-            col: 1,
-        })),
-    }
+    Ok(Config::new_resolved(resolver::resolve(ast, &opts)?))
 }
 
 /// Test support for the model-corpora runner (`tests/model_corpora.rs`),
@@ -616,7 +580,7 @@ pub fn parse_with_env(input: &str, env: &HashMap<String, String>) -> Result<Conf
 pub fn _kept_for_test(config: &Config) -> Result<(String, i64), HoconError> {
     let tree = match &config.tree {
         Some(t) => t.clone(),
-        None => resolver::tree_from_values(&config.root),
+        None => resolver::tree_from_values(&config.root, &config.marks),
     };
     let opts = resolver::InternalResolveOptions::new(HashMap::new())
         .with_allow_unresolved(true)

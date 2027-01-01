@@ -1,5 +1,6 @@
 use crate::error::{ConfigError, NotResolvedError};
 use crate::numeric_array::numeric_object_to_array;
+use crate::resolver::Marks;
 use crate::units::{read_bytes, read_duration, read_period, UnitError};
 use crate::value::{HoconValue, Kept, ScalarType};
 use indexmap::IndexMap;
@@ -33,6 +34,9 @@ pub struct Config {
     /// receiver defines. `tree` holds the source's as well, for the
     /// substitutions still to come; a later resolve leaves them out again.
     pub(crate) receiver_keys: Option<crate::resolver::KeyShape>,
+    /// What `root`'s values cannot show but a later merge needs (an object
+    /// that ignores fallbacks, unquoted whitespace).
+    pub(crate) marks: Marks,
 }
 
 // A Config may be shared across threads: the document tree it keeps is plain
@@ -62,6 +66,7 @@ impl Config {
             origin_description: None,
             tree: None,
             receiver_keys: None,
+            marks: Marks::default(),
         }
     }
 
@@ -77,6 +82,15 @@ impl Config {
             origin_description,
             tree: None,
             receiver_keys: None,
+            marks: Marks::default(),
+        }
+    }
+
+    /// Create a fully-resolved `Config` from a resolve result.
+    pub(crate) fn new_resolved(r: crate::resolver::Resolved) -> Self {
+        Self {
+            marks: r.marks,
+            ..Self::new(r.fields)
         }
     }
 
@@ -88,7 +102,10 @@ impl Config {
         parse_base_dir: Option<PathBuf>,
         origin_description: Option<String>,
     ) -> Self {
-        let root = crate::resolver::pending_view(&tree);
+        let crate::resolver::Resolved {
+            fields: root,
+            marks,
+        } = crate::resolver::pending_view(&tree);
         let resolved = !crate::resolver::contains_placeholders_in_hocon_map(&root);
         Self {
             root,
@@ -97,6 +114,7 @@ impl Config {
             origin_description,
             tree: Some(tree),
             receiver_keys: None,
+            marks,
         }
     }
 
@@ -104,7 +122,7 @@ impl Config {
     fn tree_or_values(&self) -> crate::resolver::Tree {
         match &self.tree {
             Some(t) => t.clone(),
-            None => crate::resolver::tree_from_values(&self.root),
+            None => crate::resolver::tree_from_values(&self.root, &self.marks),
         }
     }
 
@@ -160,11 +178,13 @@ impl Config {
                 origin_description: self.origin_description.clone(),
                 tree: self.tree.clone(),
                 receiver_keys: self.receiver_keys.clone(),
+                marks: self.marks.clone(),
             });
         }
 
         let tree = self.tree_or_values();
-        let mut fields = crate::resolver::resolve_tree(&tree, &self.internal_opts(&opts))?;
+        let crate::resolver::Resolved { mut fields, marks } =
+            crate::resolver::resolve_tree(&tree, &self.internal_opts(&opts))?;
         if let Some(keys) = &self.receiver_keys {
             keep_receiver_keys(&mut fields, keys);
         }
@@ -182,6 +202,7 @@ impl Config {
             } else {
                 self.receiver_keys.clone()
             },
+            marks,
         })
     }
 
@@ -222,15 +243,17 @@ impl Config {
                 origin_description: self.origin_description.clone(),
                 tree: self.tree.clone(),
                 receiver_keys: self.receiver_keys.clone(),
+                marks: self.marks.clone(),
             });
         }
 
         let receiver = self.tree_or_values();
-        let (mut fields, merged) = crate::resolver::resolve_trees_with(
-            &receiver,
-            &source.tree_or_values(),
-            &self.internal_opts(&opts),
-        )?;
+        let (crate::resolver::Resolved { mut fields, marks }, merged) =
+            crate::resolver::resolve_trees_with(
+                &receiver,
+                &source.tree_or_values(),
+                &self.internal_opts(&opts),
+            )?;
         // Recursive filter using receiver's pre-merge shape.
         let keys = match &self.receiver_keys {
             Some(keys) => keys.clone(),
@@ -245,6 +268,7 @@ impl Config {
             origin_description: self.origin_description.clone(),
             tree: if resolved { None } else { Some(merged) },
             receiver_keys: if resolved { None } else { Some(keys) },
+            marks,
         })
     }
 
@@ -289,6 +313,22 @@ impl Config {
             }
         }
         Ok(None)
+    }
+
+    /// The marks of the value [`getter_node`](Self::getter_node) found at
+    /// `path`.
+    fn marks_at(&self, path: &str) -> Marks {
+        let segs = split_config_path(path);
+        let (mut map, mut marks) = (&self.root, &self.marks);
+        for (i, seg) in segs.iter().enumerate() {
+            marks = marks.field(seg);
+            match map.get(seg) {
+                Some(HoconValue::Object(m)) => map = m,
+                Some(HoconValue::Placeholder(p)) => return kept_marks(&p.kept, &segs[i + 1..]),
+                _ => break,
+            }
+        }
+        marks.clone()
     }
 
     /// Test support for the model-corpora runner: the scalar the scalar
@@ -393,7 +433,10 @@ impl Config {
         match self.getter_node(path, "Object", false)?.as_deref() {
             None => Err(missing(path)),
             Some(HoconValue::Placeholder(_)) => Err(not_resolved(path)),
-            Some(HoconValue::Object(map)) => Ok(Config::new(map.clone())),
+            Some(HoconValue::Object(map)) => Ok(Config {
+                marks: self.marks_at(path),
+                ..Config::new(map.clone())
+            }),
             _ => Err(type_mismatch(path, "Object")),
         }
     }
@@ -707,25 +750,22 @@ fn kept_probe(
         Kept::Obj { .. } | Kept::List(_) if scalar => Err(type_mismatch(path, expected)),
         // A list or an object that is resolved as a whole is read like any
         // value, also when the peek reached it (collection getters, get_as).
-        x if x.is_resolved() => Ok(Some(std::borrow::Cow::Owned(resolved_kept(x)))),
+        x if x.is_resolved() => Ok(Some(std::borrow::Cow::Owned(
+            crate::resolver::resolved_kept(x).0,
+        ))),
         _ => Err(not_resolved(path)),
     }
 }
 
-/// A kept value that is resolved as a whole ([`Kept::is_resolved`]) as a
-/// public value.
-fn resolved_kept(k: &Kept) -> HoconValue {
-    match k {
-        Kept::Scalar { value: s, .. } => HoconValue::Scalar(s.clone()),
-        Kept::List(items) => HoconValue::Array(items.iter().map(resolved_kept).collect()),
-        Kept::Obj { fields, .. } => HoconValue::Object(
-            fields
-                .iter()
-                .map(|(k, st)| (k.clone(), resolved_kept(&st[0])))
-                .collect(),
-        ),
-        _ => unreachable!("a resolved kept value holds no unresolved part"),
+/// The marks of the value [`kept_probe`] found.
+fn kept_marks(mut st: &[Kept], segs: &[String]) -> Marks {
+    for seg in segs {
+        match &st[0] {
+            Kept::Obj { fields, .. } if fields.contains_key(seg) => st = &fields[seg],
+            _ => return Marks::default(),
+        }
     }
+    crate::resolver::resolved_kept(&st[0]).1
 }
 
 fn lookup_in_map_by_segments<'a>(
