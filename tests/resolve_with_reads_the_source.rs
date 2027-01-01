@@ -70,6 +70,12 @@ const LIGHTBEND: &[(&str, &str, &str)] = &[
     ("x = ${m}\ny = ${x}", "x = 3\nm = 4", r#"{"x":4,"y":3}"#),
     ("x = ${m}\nx = 5", "a = 1", r#"{"x":5}"#),
     ("x = {y = ${m}}\nx = 5", "a = 1", r#"{"x":5}"#),
+    // a scalar or a list hides what is assigned before it
+    (
+        "a = {k = [1]}\na = [5]\na.k += 2",
+        "a.k = [7]",
+        r#"{"a":{"k":[7,2]}}"#,
+    ),
 ];
 
 /// Lightbend has no answer here (`ConfigException.BugOrBroken`): a field with
@@ -117,6 +123,35 @@ const SEVERAL_ASSIGNMENTS: &[(&str, &str, &str)] = &[
         "b = 1",
         r#"{"x":{"k":[1,2]}}"#,
     ),
+    // a scalar or a list hides what is assigned before it
+    (
+        "a = ${o}\na = ${s}\na.k += 2",
+        "o.k = [1]\ns = 3\na.k = [7]",
+        r#"{"a":{"k":[7,2]}}"#,
+    ),
+    (
+        "a = ${o}\na = ${s} x\na.k += 2",
+        "o.k = [1]\ns = y\na.k = [7]",
+        r#"{"a":{"k":[7,2]}}"#,
+    ),
+    (
+        "a = ${o}\na = ${l} [1]\na.k += 2",
+        "o.k = [1]\nl = [3]\na.k = [7]",
+        r#"{"a":{"k":[7,2]}}"#,
+    ),
+    // nothing inside a list is looked back to
+    (
+        "a = [{b = 1, b = ${?a.b}}]",
+        "a.b = 2",
+        r#"{"a":[{"b":2}]}"#,
+    ),
+    ("a = [{b = 1, b = ${a.b}}]", "a.b = 2", r#"{"a":[{"b":2}]}"#),
+    (
+        "a = [[{b = {c = 1}, b = {c = ${a.b.c}}}]]",
+        "a.b.c = 2",
+        r#"{"a":[[{"b":{"c":2}}]]}"#,
+    ),
+    ("a = [{b = 1, b = ${a.b}}]", "c = 2", "error"),
 ];
 
 #[test]
@@ -195,6 +230,24 @@ const PARTLY: &[(&str, &str, &str, &str)] = &[
         "m = 3",
         r#"{"a":{"x":2},"m":3,"y":3}"#,
     ),
+    (
+        "x = ${o} ${p} {j = 2}\ny = ${m}",
+        "o = {k = 1, l = {a = 1}}\np = {k = 3, l = {b = 2}}",
+        "m = 1",
+        r#"{"m":1,"x":{"j":2,"k":3,"l":{"a":1,"b":2}},"y":1}"#,
+    ),
+    (
+        "a = {k = [1]}\na = [5]\na.k += 2\nz = ${m}",
+        "a.k = [7]",
+        "m = 1",
+        r#"{"a":{"k":[7,2]},"m":1,"z":1}"#,
+    ),
+    (
+        "a = ${o}\na = [${u}]\na.k += 2\nz = ${m}",
+        "o.k = [1]\na.k = [7]",
+        "m = 1\nu = 1",
+        r#"{"a":{"k":[7,2]},"m":1,"u":1,"z":1}"#,
+    ),
 ];
 
 #[test]
@@ -211,7 +264,7 @@ fn what_a_partial_resolve_with_left_is_a_document_of_its_own() {
 
 /// Lightbend has no answer here (ConfigException.BugOrBroken).
 #[test]
-fn pieces_that_do_not_join_yet_are_kept() {
+fn what_a_partial_resolve_with_left_without_an_answer_of_lightbends() {
     for (receiver, src, fallback, want) in [
         // never joined: a later value hides it
         (
@@ -219,6 +272,13 @@ fn pieces_that_do_not_join_yet_are_kept() {
             "a = 2\nb = 5",
             "m = 3",
             r#"{"m":3,"x":5,"y":3}"#,
+        ),
+        // a scalar or a list hides what is assigned before it
+        (
+            "a = ${o}\na = ${s}\na.k += 2\nz = ${m}",
+            "o.k = [1]\ns = 3\na.k = [7]",
+            "m = 1",
+            r#"{"a":{"k":[7,2]},"m":1,"z":1}"#,
         ),
         // joined once the object can be read as a list
         (
@@ -258,6 +318,25 @@ fn a_partial_result_does_not_remember_the_source() {
     assert!(matches!(out, Err(HoconError::Resolve(_))));
     let out = left.with_fallback(&source("m = 3")).resolve(opts());
     assert_eq!(json(out), r#"{"m":3,"x":3,"y":{"k":1}}"#);
+}
+
+/// A document resolved against its own result again and again: refused like
+/// any value that nests too deeply, before it exhausts the stack.
+#[test]
+fn a_value_cannot_grow_without_end_through_the_source() {
+    for (receiver, start) in [("a = [${a}]", "a = []"), ("a = {b = ${a}}", "a = {}")] {
+        let receiver = deferred(receiver);
+        let mut result = source(start);
+        let error = (0..1000).find_map(|_| match receiver.resolve_with(&result, opts()) {
+            Ok(next) => {
+                result = next;
+                None
+            }
+            Err(e) => Some(e.to_string()),
+        });
+        let error = error.expect("grew 1000 levels");
+        assert!(error.contains("nested too deeply"), "{error}");
+    }
 }
 
 #[test]

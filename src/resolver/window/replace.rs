@@ -11,14 +11,18 @@
 //! of the field. A substitution is one when it is assigned to a field, alone
 //! or in a concatenation; its path is that field or inside it; and something
 //! assigned earlier may define the field (`x = ${o}`, then `x.a += 2`, too).
-//! Inside an object or a list (`a = [1]`, then `a = [${a}]`) it is not:
-//! Lightbend reads the source there.
+//! Inside an object it is not one for the field that holds the object, and
+//! inside a list nothing is, however deep (`a = [1]`, then `a = [${a}]`, or
+//! `a = [{ b = 1, b = ${a.b} }]`): Lightbend reads the source there.
 
 use std::collections::HashMap;
 
 use super::build::consolidate;
 use super::doc::{write, DConcat, DObj, DSlot, DSubst, DVal};
 use super::env::{self, EnvValue};
+use super::error::Error;
+use super::key::path_key;
+use crate::depth::MAX_VALUE_DEPTH;
 use crate::value::ScalarValue;
 
 /// What the document is made for.
@@ -36,13 +40,14 @@ pub(crate) enum For {
 /// `document` with its substitutions replaced from `source` (a resolved
 /// tree), then from `env` (None: no environment lookup). An optional
 /// substitution that neither defines is left out, as §1.3 and §3 leave out
-/// what is missing.
+/// what is missing. A source value that nests more than [`MAX_VALUE_DEPTH`]
+/// levels is refused, as the resolver refuses one that a lookup gives.
 pub(crate) fn replace(
     document: &DObj,
     mut source: DObj,
     env: Option<&HashMap<String, String>>,
     made_for: For,
-) -> DObj {
+) -> Result<DObj, Error> {
     clear_flags(&mut source);
     let mut r = Replace {
         source: &source,
@@ -50,7 +55,7 @@ pub(crate) fn replace(
         made_for,
         path: Vec::new(),
     };
-    r.object(document, false)
+    r.object(document, Earlier::default())
 }
 
 struct Replace<'a> {
@@ -65,38 +70,69 @@ struct Replace<'a> {
 #[derive(Clone, Copy, Default)]
 struct Earlier {
     any: bool,
-    /// Something that is an object, or may become one.
+    /// The last one is an object, or may become one: a scalar or a list hides
+    /// what is assigned before it.
     object: bool,
+    /// The field is inside a list: nothing there is looked back to.
+    in_list: bool,
 }
 
+impl Earlier {
+    /// For the fields of an object assigned here.
+    fn inside(self) -> Earlier {
+        Earlier {
+            any: self.object,
+            ..self
+        }
+    }
+
+    /// For the items of a list assigned here.
+    fn in_list() -> Earlier {
+        Earlier {
+            in_list: true,
+            ..Earlier::default()
+        }
+    }
+
+    /// For the next assignment, `v` being this one's value.
+    fn then(self, v: &DVal) -> Earlier {
+        Earlier {
+            any: true,
+            object: may_be_an_object(v),
+            ..self
+        }
+    }
+}
+
+/// `v` is an object, or may become one.
 fn may_be_an_object(v: &DVal) -> bool {
-    !matches!(v, DVal::Scalar { .. } | DVal::List(_))
+    match v {
+        DVal::Scalar { .. } | DVal::List(_) => false,
+        DVal::Obj(_) | DVal::Subst(_) => true,
+        // Judged by what the pieces join to (§1.3): a list makes it a list.
+        DVal::Concat(c) => {
+            !c.pieces.iter().any(|p| matches!(p, DVal::List(_)))
+                && c.pieces.iter().any(may_be_an_object)
+        }
+    }
 }
 
 impl Replace<'_> {
-    /// `open`: something assigned earlier may define keys of this object.
-    fn object(&mut self, o: &DObj, open: bool) -> DObj {
+    /// `o`, assigned where `earlier` is what came before.
+    fn object(&mut self, o: &DObj, earlier: Earlier) -> Result<DObj, Error> {
         let mut out = DObj {
             flag: o.flag,
             ..DObj::default()
         };
         for (k, s) in &o.fields {
             self.path.push(k.clone());
+            let mut earlier = earlier.inside();
             for v in &s.stack {
                 // An assignment left out is none to look back to.
-                let earlier = match out.fields.get(k) {
-                    None => Earlier {
-                        any: open,
-                        object: open,
-                    },
-                    Some(s) => Earlier {
-                        any: true,
-                        object: s.stack.iter().any(may_be_an_object),
-                    },
-                };
-                let Some(v) = self.value(v, earlier) else {
+                let Some(v) = self.value(v, earlier)? else {
                     continue;
                 };
+                earlier = earlier.then(&v);
                 let objects =
                     |s: &DSlot| matches!((&s.stack[..], &v), ([DVal::Obj(_)], DVal::Obj(_)));
                 match out.fields.get_mut(k) {
@@ -106,30 +142,24 @@ impl Replace<'_> {
             }
             self.path.pop();
         }
-        out
+        Ok(out)
     }
 
     /// `v`, assigned to the field at `path` alone or as a piece, replaced; or
     /// None when it is left out.
-    fn value(&mut self, v: &DVal, earlier: Earlier) -> Option<DVal> {
-        Some(match v {
+    fn value(&mut self, v: &DVal, earlier: Earlier) -> Result<Option<DVal>, Error> {
+        Ok(Some(match v {
             DVal::Scalar { .. } => v.clone(),
-            DVal::List(items) => DVal::List(
-                items
-                    .iter()
-                    .filter_map(|i| self.value(i, Earlier::default()))
-                    .collect(),
-            ),
-            DVal::Obj(o) => DVal::Obj(self.object(o, earlier.object)),
+            DVal::List(items) => DVal::List(self.each(items, Earlier::in_list())?),
+            DVal::Obj(o) => DVal::Obj(self.object(o, earlier)?),
             DVal::Concat(c) => {
-                let pieces = c.pieces.iter();
-                let pieces: Vec<DVal> = pieces.filter_map(|p| self.value(p, earlier)).collect();
+                let pieces = self.each(&c.pieces, earlier)?;
                 if pieces.is_empty() {
-                    return None;
+                    return Ok(None);
                 }
                 if self.made_for == For::Keeping {
                     if let Some(v) = joined(&pieces, (c.line, c.col)) {
-                        return Some(v);
+                        return Ok(Some(v));
                     }
                 }
                 DVal::Concat(DConcat {
@@ -139,12 +169,20 @@ impl Replace<'_> {
                     col: c.col,
                 })
             }
-            DVal::Subst(s) if earlier.any && s.path.starts_with(&self.path) => v.clone(),
+            DVal::Subst(s) if earlier.any && !earlier.in_list && s.path.starts_with(&self.path) => {
+                v.clone()
+            }
             DVal::Subst(s) => return self.subst(s),
-        })
+        }))
     }
 
-    fn subst(&self, s: &DSubst) -> Option<DVal> {
+    fn each(&mut self, vs: &[DVal], earlier: Earlier) -> Result<Vec<DVal>, Error> {
+        vs.iter()
+            .filter_map(|v| self.value(v, earlier).transpose())
+            .collect()
+    }
+
+    fn subst(&self, s: &DSubst) -> Result<Option<DVal>, Error> {
         // §7.2: the full path, the path as written in an included file, the
         // environment.
         let mut found = find(self.source, &s.path);
@@ -152,25 +190,33 @@ impl Replace<'_> {
             found = find(self.source, &s.path[s.prefix_len..]);
         }
         if let Some(v) = found {
-            return Some(v.clone());
+            // A document resolved against its own result again and again
+            // (`a = [${a}]`) would grow without end.
+            if !within(v, MAX_VALUE_DEPTH) {
+                return Err(Error::ValueTooDeep {
+                    key: path_key(&s.path),
+                    at: (s.line, s.col),
+                });
+            }
+            return Ok(Some(v.clone()));
         }
         if let Some(v) = self
             .env
             .and_then(|e| env::lookup(e, &s.path, s.prefix_len, s.list_suffix))
         {
             let string = |s| DVal::scalar(ScalarValue::string(s), true);
-            return Some(match v {
+            return Ok(Some(match v {
                 EnvValue::String(s) => string(s),
                 EnvValue::List(items) => DVal::List(items.into_iter().map(string).collect()),
-            });
+            }));
         }
         if s.optional {
-            return None;
+            return Ok(None);
         }
-        Some(DVal::Subst(DSubst {
+        Ok(Some(DVal::Subst(DSubst {
             undefined: self.made_for == For::Resolving,
             ..s.clone()
-        }))
+        })))
     }
 }
 
@@ -183,6 +229,16 @@ fn joined(pieces: &[DVal], at: (usize, usize)) -> Option<DVal> {
     }
     let mut joined = consolidate(pieces.to_vec(), at).ok()?;
     joined.pop().filter(|_| joined.is_empty())
+}
+
+/// `v` nests at most `levels` levels of objects and lists.
+fn within(v: &DVal, levels: usize) -> bool {
+    let inside = |v| levels > 0 && within(v, levels - 1);
+    match v {
+        DVal::List(items) => levels > 0 && items.iter().all(inside),
+        DVal::Obj(o) => levels > 0 && o.fields.values().all(|s| s.stack.iter().all(inside)),
+        _ => true,
+    }
 }
 
 /// §5.5: a value reached through a substitution ignores no fallbacks, nor do

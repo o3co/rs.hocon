@@ -72,10 +72,13 @@ pub(crate) fn resolve_tree_with(
     opts: &InternalResolveOptions,
 ) -> Result<(Resolved, Option<Tree>), HoconError> {
     let replaced = |m| window::replace(&receiver.0, source.0.clone(), m, opts);
-    let document = replaced(window::For::Resolving);
+    let document = replaced(window::For::Resolving)?;
     let resolved: Resolved = window::resolve(&document, opts)?.into();
-    let rest = contains_placeholders_in_hocon_map(&resolved.fields)
-        .then(|| Tree(replaced(window::For::Keeping)));
+    let rest = if contains_placeholders_in_hocon_map(&resolved.fields) {
+        Some(Tree(replaced(window::For::Keeping)?))
+    } else {
+        None
+    };
     Ok((resolved, rest))
 }
 

@@ -96,9 +96,9 @@ pub(crate) fn replace(
     source: Tree,
     made_for: For,
     opts: &InternalResolveOptions,
-) -> Tree {
+) -> Result<Tree, HoconError> {
     let env = opts.use_system_environment.then_some(&opts.env);
-    replace::replace(receiver, source, env, made_for)
+    replace::replace(receiver, source, env, made_for).map_err(error::Error::into_hocon)
 }
 
 /// A resolved object as a tree (a Config without a tree of its own).
