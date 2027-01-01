@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING: `//` outside quotes inside `${…}` is a parse error
+  ([xx.hocon#200](https://github.com/o3co/xx.hocon/issues/200)),** as in
+  Lightbend: it starts a comment, so nothing closes the substitution. It used
+  to be read as part of the path, so `${?x//y}` was silently undefined.
+  **Workaround**: quote the path element, `${?"x//y"}`.
 - **BREAKING: an include that is not closed, or that is followed by
   something else on its line, is a `HoconError::Parse`
   ([xx.hocon#129](https://github.com/o3co/xx.hocon/issues/129)).** Most of

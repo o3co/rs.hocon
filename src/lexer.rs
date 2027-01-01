@@ -541,14 +541,15 @@ fn read_quoted_body(
 
 /// Whether `t`, written unquoted inside `${...}`, lexes back to the one path
 /// segment `t`: non-empty, only `is_unquoted_subst_char` characters (so no
-/// HOCON whitespace, `.`, `"`, `\\`, `?`, `#`, `:` …), and not starting with
-/// `-` unless a digit follows (S8.6, as `parse_subst_body` enforces).
+/// HOCON whitespace, `.`, `"`, `\\`, `?`, `#`, `:` …), no `//`, and not
+/// starting with `-` unless a digit follows (S8.6), as `parse_subst_body`
+/// enforces.
 fn lexes_unquoted_in_path(t: &str) -> bool {
     let mut chars = t.chars();
     match chars.next() {
         None => false,
         Some('-') if !chars.next().is_some_and(|c| c.is_ascii_digit()) => false,
-        Some(_) => t.chars().all(is_unquoted_subst_char),
+        Some(_) => t.chars().all(is_unquoted_subst_char) && !t.contains("//"),
     }
 }
 
@@ -750,6 +751,15 @@ fn parse_subst_body(
                     cur_started = true;
                 }
                 while *pos < chars.len() && is_unquoted_subst_char(chars[*pos]) {
+                    if chars[*pos] == '/' && chars.get(*pos + 1) == Some(&'/') {
+                        // A comment starts here (S2.1), so nothing closes the
+                        // substitution (xx.hocon#200).
+                        return Err(ParseError {
+                            message: "'//' starts a comment, which is not allowed inside ${...} (quote the path element to use '//' as text)".into(),
+                            line: start_line,
+                            col: *col,
+                        });
+                    }
                     cur_text.push(chars[*pos]);
                     *pos += 1;
                     *col += 1;
