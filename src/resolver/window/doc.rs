@@ -55,6 +55,9 @@ pub(crate) struct DSubst {
     pub optional: bool,
     pub prefix_len: usize,
     pub list_suffix: bool,
+    /// Nothing defines it, whatever the document holds at its path: set by
+    /// [`super::replace`], never by a parse.
+    pub undefined: bool,
     pub line: usize,
     pub col: usize,
 }
@@ -205,40 +208,6 @@ pub(crate) fn merge_trees(receiver: &DObj, fallback: &DObj) -> DObj {
         return receiver.clone();
     }
     merge_obj(receiver.clone(), fallback.clone())
-}
-
-/// `resolve_with`: the receiver on top of the source it is resolved against.
-/// As [`merge_trees`], but the source is there to be looked up, not to fall
-/// back to: below an object of the receiver that ignores fallbacks, its keys
-/// are still readable. There it only adds keys; it does not stand in for a
-/// value the receiver writes.
-pub(crate) fn merge_over_source(receiver: &DObj, source: &DObj) -> DObj {
-    over_source(receiver.clone(), source.clone(), false)
-}
-
-fn over_source(t: DObj, e: DObj, ignores_fallbacks: bool) -> DObj {
-    let ignores_fallbacks = ignores_fallbacks || t.flag;
-    let mut out = t.fields;
-    for (k, mut es) in e.fields {
-        let Some(ts) = out.get_mut(&k) else {
-            out.insert(k, es);
-            continue;
-        };
-        match (ts.stack.as_mut_slice(), es.stack.as_mut_slice()) {
-            ([DVal::Obj(t)], [DVal::Obj(e)]) => {
-                *t = over_source(std::mem::take(t), std::mem::take(e), ignores_fallbacks);
-            }
-            _ if ignores_fallbacks => {}
-            _ => {
-                let top = std::mem::replace(ts, DSlot::one(DVal::List(Vec::new())));
-                *ts = merge_stack(top, es);
-            }
-        }
-    }
-    DObj {
-        fields: out,
-        flag: t.flag,
-    }
 }
 
 fn merge_obj(t: DObj, e: DObj) -> DObj {

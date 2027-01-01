@@ -269,6 +269,8 @@ pub(crate) struct Subst {
     pub optional: bool,
     pub prefix_len: usize,
     pub list_suffix: bool,
+    /// Nothing defines it: it is not looked up (`resolve_with`).
+    pub undefined: bool,
     pub line: usize,
     pub col: usize,
     pub root: Option<Rc<Subst>>,

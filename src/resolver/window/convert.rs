@@ -49,6 +49,7 @@ fn load_val(v: &DVal, path: &Path) -> Val {
             optional: s.optional,
             prefix_len: s.prefix_len,
             list_suffix: s.list_suffix,
+            undefined: s.undefined,
             line: s.line,
             col: s.col,
             root: None,
@@ -135,6 +136,7 @@ fn from_kept(k: &Kept, path: &[String]) -> Option<DVal> {
             optional: *optional,
             prefix_len: *prefix_len,
             list_suffix: *list_suffix,
+            undefined: false,
             line: at.0,
             col: at.1,
         }),
@@ -171,35 +173,12 @@ fn from_hocon(v: &HoconValue, marks: &Marks, path: &[String]) -> DVal {
                 optional: false,
                 prefix_len: 0,
                 list_suffix: false,
+                undefined: false,
                 line: 0,
                 col: 0,
             })
         }),
     }
-}
-
-// ------------------------------------------------------------- key shape
-
-/// The keys a tree defines, for `resolve_with` (E12 decision 9), as py.hocon
-/// and ts.hocon read them: a key whose top assignment is an object is walked
-/// into; any other key (`None`) keeps its whole resolved value.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct KeyShape(pub(crate) IndexMap<String, Option<KeyShape>>);
-
-pub(crate) fn key_shape(o: &DObj) -> KeyShape {
-    KeyShape(
-        o.fields
-            .iter()
-            .map(|(k, s)| {
-                // The document keeps a stack bottom first.
-                let shape = match s.stack.last() {
-                    Some(DVal::Obj(top)) => Some(key_shape(top)),
-                    _ => None,
-                };
-                (k.clone(), shape)
-            })
-            .collect(),
-    )
 }
 
 // ------------------------------------------------------------- results

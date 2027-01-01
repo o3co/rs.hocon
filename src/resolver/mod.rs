@@ -13,7 +13,6 @@ use crate::value::{HoconValue, Kept};
 use indexmap::IndexMap;
 
 pub use types::InternalResolveOptions;
-pub(crate) use window::KeyShape;
 pub use window::Marks;
 
 // ---- Public entry points ----
@@ -60,26 +59,24 @@ pub fn build_tree(ast: AstNode, opts: &InternalResolveOptions) -> Result<Tree, H
 /// Phase 2: resolve a tree. Under `allow_unresolved`, a value kept unresolved
 /// is a placeholder.
 pub fn resolve_tree(tree: &Tree, opts: &InternalResolveOptions) -> Result<Resolved, HoconError> {
-    window::resolve(&tree.0, &[&tree.0], opts).map(Resolved::from)
+    window::resolve(&tree.0, opts).map(Resolved::from)
 }
 
-/// `resolve_with`: `receiver` on top of `source`, resolved together. Returns
-/// the merged tree too. The marks are the merged tree's: see
-/// [`marks_of_receiver`].
-pub(crate) fn resolve_trees_with(
+/// `resolve_with`: `receiver` resolved with each substitution looked up in
+/// `source` (a resolved tree) instead of `receiver`. If something is left
+/// unresolved (`allow_unresolved`), also the tree of the result, in which what
+/// was found is in place.
+pub(crate) fn resolve_tree_with(
     receiver: &Tree,
     source: &Tree,
     opts: &InternalResolveOptions,
-) -> Result<(Resolved, Tree), HoconError> {
-    let merged = Tree(window::over_source(&receiver.0, &source.0));
-    let (fields, marks) = window::resolve(&merged.0, &[&receiver.0, &source.0], opts)?;
-    Ok((Resolved { fields, marks }, merged))
-}
-
-/// The marks of a result whose tree also held a `resolve_with` source's
-/// values: `receiver` is that tree without them.
-pub(crate) fn marks_of_receiver(marks: &Marks, receiver: &Tree) -> Marks {
-    window::marks_of_receiver(marks, &receiver.0)
+) -> Result<(Resolved, Option<Tree>), HoconError> {
+    let replaced = |m| window::replace(&receiver.0, source.0.clone(), m, opts);
+    let document = replaced(window::For::Resolving);
+    let resolved: Resolved = window::resolve(&document, opts)?.into();
+    let rest = contains_placeholders_in_hocon_map(&resolved.fields)
+        .then(|| Tree(replaced(window::For::Keeping)));
+    Ok((resolved, rest))
 }
 
 /// Whether the tree, as the getters see it before resolving, holds a value
@@ -101,11 +98,6 @@ pub(crate) fn tree_from_values(m: &IndexMap<String, HoconValue>, marks: &Marks) 
 /// A kept value that is resolved as a whole as a public value, and its marks.
 pub(crate) fn resolved_kept(k: &Kept) -> (HoconValue, Marks) {
     window::resolved_kept(k)
-}
-
-/// The keys `tree` defines: what `resolve_with` keeps of a result.
-pub(crate) fn key_shape(tree: &Tree) -> KeyShape {
-    window::key_shape(&tree.0)
 }
 
 /// A tree as public values, each value not resolved yet a placeholder.

@@ -30,14 +30,6 @@ pub struct Config {
     /// (resolution-model §2): what `resolve`, `resolve_with` and
     /// `with_fallback` work on. None for a Config built from values.
     pub(crate) tree: Option<crate::resolver::Tree>,
-    /// After a `resolve_with` that left something unresolved: the keys the
-    /// receiver defines. `tree` holds the source's as well, for the
-    /// substitutions still to come; a later resolve leaves them out again.
-    pub(crate) receiver_keys: Option<crate::resolver::KeyShape>,
-    /// As long as `tree` holds a source's values (see `receiver_keys`): the
-    /// same document without them. Which objects ignore fallbacks is read from
-    /// it, since a source's value never makes one do so.
-    pub(crate) receiver: Option<crate::resolver::Tree>,
     /// What `root`'s values cannot show but a later merge needs (an object
     /// that ignores fallbacks, unquoted whitespace).
     pub(crate) marks: Marks,
@@ -69,8 +61,6 @@ impl Config {
             parse_base_dir: None,
             origin_description: None,
             tree: None,
-            receiver_keys: None,
-            receiver: None,
             marks: Marks::default(),
         }
     }
@@ -86,8 +76,6 @@ impl Config {
             parse_base_dir: None,
             origin_description,
             tree: None,
-            receiver_keys: None,
-            receiver: None,
             marks: Marks::default(),
         }
     }
@@ -119,8 +107,6 @@ impl Config {
             parse_base_dir,
             origin_description,
             tree: Some(tree),
-            receiver_keys: None,
-            receiver: None,
             marks,
         }
     }
@@ -184,22 +170,13 @@ impl Config {
                 parse_base_dir: self.parse_base_dir.clone(),
                 origin_description: self.origin_description.clone(),
                 tree: self.tree.clone(),
-                receiver_keys: self.receiver_keys.clone(),
-                receiver: self.receiver.clone(),
                 marks: self.marks.clone(),
             });
         }
 
         let tree = self.tree_or_values();
-        let crate::resolver::Resolved { mut fields, marks } =
+        let crate::resolver::Resolved { fields, marks } =
             crate::resolver::resolve_tree(&tree, &self.internal_opts(&opts))?;
-        let marks = match &self.receiver {
-            Some(r) => crate::resolver::marks_of_receiver(&marks, r),
-            None => marks,
-        };
-        if let Some(keys) = &self.receiver_keys {
-            keep_receiver_keys(&mut fields, keys);
-        }
         let resolved = !crate::resolver::contains_placeholders_in_hocon_map(&fields);
         Ok(Config {
             root: fields,
@@ -209,32 +186,45 @@ impl Config {
             // Still unresolved (allow_unresolved): the tree resolves again
             // once the missing values are there.
             tree: if resolved { None } else { Some(tree) },
-            receiver_keys: if resolved {
-                None
-            } else {
-                self.receiver_keys.clone()
-            },
-            receiver: if resolved {
-                None
-            } else {
-                self.receiver.clone()
-            },
             marks,
         })
     }
 
-    /// Resolve substitutions using `source` for lookup; source keys NOT in result.
+    /// Resolve substitutions by looking them up in `source`.
     ///
-    /// Differs from `self.with_fallback(source).resolve(opts)` which DOES
-    /// include source keys in the result.
+    /// Each `${...}` of this config is replaced by the value `source` has at
+    /// its path, or else by the environment's. This config's own value at
+    /// that path is **not** read (as in Lightbend), and no key of `source` is
+    /// added to the result: it has the keys of this config, and those inside
+    /// the values that were put in.
+    ///
+    /// ```rust
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use hocon::{ParseOptions, ResolveOptions};
+    /// let deferred = ParseOptions::defaults().with_resolve_substitutions(false);
+    /// let cfg = hocon::parse_string_with_options("x = ${a}\na = 1", deferred)?;
+    /// let source = hocon::parse("a = 2\nb = 3")?;
+    ///
+    /// let out = cfg.resolve_with(&source, ResolveOptions::defaults())?;
+    /// assert_eq!(out.get_i64("x")?, 2); // the source's
+    /// assert_eq!(out.get_i64("a")?, 1);
+    /// assert!(!out.has("b"));
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// A look-back is not looked up in `source`: in `a = [1]` followed by
+    /// `a = ${a} [2]` or `a += 2`, it reads this config's earlier value.
+    ///
+    /// To read this config's own values too, pass them as the source:
+    /// `cfg.resolve_with(&cfg.with_fallback(&source).resolve(opts)?, opts)`.
+    ///
+    /// Under `opts.allow_unresolved`, a required substitution that is not
+    /// found stays unresolved, an optional one is left out. The result is a
+    /// config like any other: a later resolve looks up what is left in it.
     ///
     /// Precondition: `source.is_resolved()` must be `true`. If not,
     /// returns `Err(HoconError::NotResolved(...))` immediately (E12 decision 10).
-    ///
-    /// The filter is RECURSIVE: only paths in receiver's pre-merge shape are
-    /// kept. A key whose last assignment in the receiver is an object keeps
-    /// only the keys written there; a key whose last assignment is anything
-    /// else (a substitution, a concatenation) keeps its whole resolved value.
     ///
     /// With `opts.use_system_environment` (the default), the process
     /// environment is consulted for `${VAR}`. Entries whose name or value is
@@ -259,40 +249,22 @@ impl Config {
                 parse_base_dir: self.parse_base_dir.clone(),
                 origin_description: self.origin_description.clone(),
                 tree: self.tree.clone(),
-                receiver_keys: self.receiver_keys.clone(),
-                receiver: self.receiver.clone(),
                 marks: self.marks.clone(),
             });
         }
 
-        let receiver = self.tree_or_values();
-        let (crate::resolver::Resolved { mut fields, marks }, merged) =
-            crate::resolver::resolve_trees_with(
-                &receiver,
+        let (crate::resolver::Resolved { fields, marks }, tree) =
+            crate::resolver::resolve_tree_with(
+                &self.tree_or_values(),
                 &source.tree_or_values(),
                 &self.internal_opts(&opts),
             )?;
-        let without_source = self.receiver.as_ref().unwrap_or(&receiver);
-        let marks = crate::resolver::marks_of_receiver(&marks, without_source);
-        // Recursive filter using receiver's pre-merge shape.
-        let keys = match &self.receiver_keys {
-            Some(keys) => keys.clone(),
-            None => crate::resolver::key_shape(&receiver),
-        };
-        keep_receiver_keys(&mut fields, &keys);
-        let resolved = !crate::resolver::contains_placeholders_in_hocon_map(&fields);
         Ok(Config {
             root: fields,
-            resolved,
+            resolved: tree.is_none(),
             parse_base_dir: self.parse_base_dir.clone(),
             origin_description: self.origin_description.clone(),
-            tree: if resolved { None } else { Some(merged) },
-            receiver_keys: if resolved { None } else { Some(keys) },
-            receiver: if resolved {
-                None
-            } else {
-                Some(without_source.clone())
-            },
+            tree,
             marks,
         })
     }
@@ -657,22 +629,11 @@ impl Config {
     /// fallback's value. Result is resolved iff the merged tree contains no
     /// placeholders.
     pub fn with_fallback(&self, fallback: &Config) -> Config {
-        use crate::resolver::{marks_of_receiver, with_fallback_tree};
-        let (tree, below) = (self.tree_or_values(), fallback.tree_or_values());
-        let mut merged = Config::new_from_tree(
-            with_fallback_tree(&tree, &below),
+        Config::new_from_tree(
+            crate::resolver::with_fallback_tree(&self.tree_or_values(), &fallback.tree_or_values()),
             self.parse_base_dir.clone(),
             self.origin_description.clone(),
-        );
-        if self.receiver.is_some() || fallback.receiver.is_some() {
-            let receiver = with_fallback_tree(
-                self.receiver.as_ref().unwrap_or(&tree),
-                fallback.receiver.as_ref().unwrap_or(&below),
-            );
-            merged.marks = marks_of_receiver(&merged.marks, &receiver);
-            merged.receiver = Some(receiver);
-        }
-        merged
+        )
     }
 }
 
@@ -916,44 +877,6 @@ fn value_contains_placeholder(value: &HoconValue) -> bool {
         HoconValue::Object(map) => map.values().any(value_contains_placeholder),
         HoconValue::Array(items) => items.iter().any(value_contains_placeholder),
         HoconValue::Scalar(_) => false,
-    }
-}
-
-/// Keep only the keys the receiver defines (`shape`), at every level where its
-/// value is an object, also inside a value kept unresolved (the getters read
-/// through it).
-fn keep_receiver_keys(
-    resolved: &mut IndexMap<String, HoconValue>,
-    shape: &crate::resolver::KeyShape,
-) {
-    resolved.retain(|k, v| match (shape.0.get(k), v) {
-        (None, _) => false,
-        (Some(Some(inner)), HoconValue::Object(fields)) => {
-            keep_receiver_keys(fields, inner);
-            true
-        }
-        (Some(Some(inner)), HoconValue::Placeholder(p)) => {
-            keep_receiver_keys_in_kept(&mut p.kept, inner);
-            true
-        }
-        _ => true,
-    });
-}
-
-/// [`keep_receiver_keys`] in the objects of a kept stack.
-fn keep_receiver_keys_in_kept(kept: &mut [Kept], shape: &crate::resolver::KeyShape) {
-    for k in kept {
-        if let Kept::Obj { fields, .. } = k {
-            fields.retain(|k, st| match shape.0.get(k) {
-                None => false,
-                Some(inner) => {
-                    if let Some(inner) = inner {
-                        keep_receiver_keys_in_kept(st, inner);
-                    }
-                    true
-                }
-            });
-        }
     }
 }
 

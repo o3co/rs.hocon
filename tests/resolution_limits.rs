@@ -71,12 +71,14 @@ fn no_optional_substitution_catches_the_limit() {
 }
 
 #[test]
-fn resolve_with_counts_the_receiver_and_the_source() {
+fn resolve_with_has_no_cycle_to_break() {
     let receiver = deferred(&forty_values());
     assert!(is_limit(&receiver.resolve(opts())));
-    // The source is a document of its own: its root is the 41st value.
-    let empty = hocon::parse("").unwrap();
-    receiver.resolve_with(&empty, opts()).unwrap();
+    // `r` and `t` refer to the source's values, not to each other.
+    let source = hocon::parse("t = 1\nr = 2\ns = 3").unwrap();
+    let out = receiver.resolve_with(&source, opts()).unwrap();
+    assert_eq!(out.get_i64("r").unwrap(), 1);
+    assert_eq!(out.get_list("t").unwrap().len(), 2);
 }
 
 #[test]
