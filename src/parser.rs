@@ -254,10 +254,14 @@ impl<'a> Parser<'a> {
     /// this deep has no single interesting position — every level looks the
     /// same, and the fix is structural.
     fn enter(&mut self) -> Result<(), ParseError> {
+        self.enter_levels(1, self.current_pos())
+    }
+
+    /// Takes on `levels` levels at once, for a construct at `pos`.
+    fn enter_levels(&mut self, levels: usize, pos: Pos) -> Result<(), ParseError> {
         // Checked before the increment so the counter is never left above the
         // limit for an error path to unwind through.
-        if self.depth + 1 > MAX_DOCUMENT_DEPTH {
-            let pos = self.current_pos();
+        if self.depth + levels > MAX_DOCUMENT_DEPTH {
             return Err(ParseError {
                 message: format!(
                     "document nests deeper than {MAX_DOCUMENT_DEPTH} levels; this \
@@ -268,7 +272,7 @@ impl<'a> Parser<'a> {
                 col: pos.col,
             });
         }
-        self.depth += 1;
+        self.depth += levels;
         Ok(())
     }
 
@@ -399,7 +403,14 @@ impl<'a> Parser<'a> {
             }
 
             self.skip(&[TokenKind::Newline]);
-            let value = self.parse_value()?;
+            // `a.b.c = v` is `a { b { c = v } }`: each segment after the first
+            // is a level of the tree, and counts like a written one. So does
+            // the array that `+=` puts the value in.
+            let key_levels = key.len().saturating_sub(1) + usize::from(append);
+            self.enter_levels(key_levels, key_pos.clone())?;
+            let value = self.parse_value();
+            self.depth -= key_levels;
+            let value = value?;
             fields.push(AstField {
                 key,
                 value,

@@ -190,6 +190,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **BREAKING: a dotted key counts towards the 128-level nesting limit
+  ([#205](https://github.com/o3co/rs.hocon/issues/205)).** `a.b.c = 1` nests
+  as deep as `a { b { c = 1 } }`, but was not counted, so a key of a few
+  thousand segments overflowed the stack and ended the process. A document
+  that nests more than 128 levels this way is now the same
+  `document nests deeper than 128 levels` parse error as with braces. The array
+  that `+=` puts its value in counts too. A dotted key also takes less stack:
+  about 90 segments were enough to abort a debug build on a 2 MiB thread.
+  **Workaround**: none; such keys are far deeper than any real config.
 - **BREAKING: a `:` or `=` after a value is now a parse error, as in
   Lightbend ([#212](https://github.com/o3co/rs.hocon/issues/212), S8.1).**
   `a = x:y`, `a = x=y`, `a = 1:2`, `a = [x:y]` and `b = ${a}:x` read the
