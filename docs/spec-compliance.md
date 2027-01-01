@@ -190,7 +190,7 @@ same item descriptions verbatim.
 ## S9. Multi-line strings
 
 - **S9.1** `"""..."""` triple-quoted string — §Multi-line strings (L291)
-  tests: src/lexer.rs:1000 (tokenizes_triple_quoted_strings); tests/integration_test.rs:106 (parse_with_triple_quoted_string); tests/testdata/hocon/equiv05/triple-quotes.conf (fixture); tests/substitution_path_strings.rs (inside `${…}`)
+  tests: src/lexer.rs:1000 (tokenizes_triple_quoted_strings); tests/integration_test.rs:106 (parse_with_triple_quoted_string); tests/testdata/hocon/equiv05/triple-quotes.conf (fixture); tests/substitution_path_strings.rs (inside `${…}`); tests/triple_quoted_key.rs (as a key and an include path)
   status: ✅
 - **S9.2** Newlines and whitespace preserved literally — §Multi-line strings (L293)
   tests: src/lexer.rs:1000 (tokenizes_triple_quoted_strings); tests/s9_s13_lightbend_conformance.rs (leading-newline case); tests/testdata/hocon/equiv05/triple-quotes.conf (fixture)
@@ -468,7 +468,7 @@ same item descriptions verbatim.
 ### S14a. Include syntax
 
 - **S14a.1** `include "filename"` (heuristic) — §Include syntax (L925)
-  tests: src/parser.rs:1413 (parses_include_directive); tests/include_test.rs:15 (parse_file_simple); tests/include_test.rs:22 (include_merges_into_current)
+  tests: src/parser.rs:1413 (parses_include_directive); tests/include_test.rs:15 (parse_file_simple); tests/include_test.rs:22 (include_merges_into_current); tests/triple_quoted_key.rs (with a triple-quoted path)
   status: ✅
 - **S14a.2** `include url("...")` — §Include syntax (L927)
   out-of-scope: URL fetching is unsupported by design; declared as a Known Limitation in each implementation's README. HOCON.md L1175-1177 permits this: "Implementations need not support files, Java resources, or URLs."

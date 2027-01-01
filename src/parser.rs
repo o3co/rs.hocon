@@ -200,6 +200,11 @@ impl<'a> Parser<'a> {
             .map_or(TokenKind::Eof, |t| t.kind.clone())
     }
 
+    /// Whether the next token is a quoted or triple-quoted string.
+    fn peek_is_quoted(&self) -> bool {
+        self.tokens.get(self.pos).is_some_and(|t| t.is_quoted)
+    }
+
     fn peek_value(&self) -> &str {
         self.tokens.get(self.pos).map_or("", |t| t.value.as_str())
     }
@@ -318,7 +323,7 @@ impl<'a> Parser<'a> {
 
             // S12.5 (HOCON.md L570): record whether the first key token is quoted
             // so we can enforce the `include` reservation below.
-            let first_key_is_quoted = self.peek_kind() == TokenKind::QuotedString;
+            let first_key_is_quoted = self.peek_is_quoted();
 
             // key
             let key_pos = self.current_pos();
@@ -483,7 +488,7 @@ impl<'a> Parser<'a> {
 
         loop {
             let kind = self.peek_kind();
-            if kind == TokenKind::QuotedString {
+            if self.peek_is_quoted() {
                 let val = self.peek_value().to_string();
                 let ws = self.peek_preceding_whitespace().to_string();
                 self.advance();
@@ -637,8 +642,7 @@ impl<'a> Parser<'a> {
             if trailing_dot {
                 // E13: if the next token has preceding whitespace, capture it
                 // as the post-dot prefix to be applied in the next iteration.
-                let next_kind = self.peek_kind();
-                if (next_kind == TokenKind::Unquoted || next_kind == TokenKind::QuotedString)
+                if (self.peek_kind() == TokenKind::Unquoted || self.peek_is_quoted())
                     && !self.peek_preceding_whitespace().is_empty()
                 {
                     post_dot_prefix = self.peek_preceding_whitespace().to_string();
@@ -671,8 +675,7 @@ impl<'a> Parser<'a> {
                     trailing_dot = true;
                     // After consuming the separator, check WS on the token AFTER
                     // it for post-dot prefix preservation (E13).
-                    let after_kind = self.peek_kind();
-                    if (after_kind == TokenKind::Unquoted || after_kind == TokenKind::QuotedString)
+                    if (self.peek_kind() == TokenKind::Unquoted || self.peek_is_quoted())
                         && !self.peek_preceding_whitespace().is_empty()
                     {
                         post_dot_prefix = self.peek_preceding_whitespace().to_string();
@@ -691,8 +694,7 @@ impl<'a> Parser<'a> {
             // S10.8 space-concat continuation: an unquoted-or-quoted token
             // separated from the previous key token by whitespace is part of
             // the same key.
-            let next_kind = self.peek_kind();
-            if (next_kind == TokenKind::Unquoted || next_kind == TokenKind::QuotedString)
+            if (self.peek_kind() == TokenKind::Unquoted || self.peek_is_quoted())
                 && self.peek_preceding_space()
             {
                 space_concat = true;
@@ -889,7 +891,7 @@ impl<'a> Parser<'a> {
                 }
 
                 // Expect first quoted string: identifier
-                if self.peek_kind() != TokenKind::QuotedString {
+                if !self.peek_is_quoted() {
                     return Err(ParseError {
                         message: format!(
                             "include package(): expected quoted identifier as first argument, got {:?}",
@@ -925,7 +927,7 @@ impl<'a> Parser<'a> {
                 self.advance(); // consume comma
 
                 // Expect second quoted string: file
-                if self.peek_kind() != TokenKind::QuotedString {
+                if !self.peek_is_quoted() {
                     return Err(ParseError {
                         message: format!(
                             "include package(): expected quoted file as second argument, got {:?}",
@@ -982,7 +984,7 @@ impl<'a> Parser<'a> {
 
         let path;
         let mut is_file = file_prefix_consumed;
-        if self.peek_kind() == TokenKind::QuotedString {
+        if self.peek_is_quoted() {
             // Simple: include required("path") or include "path"
             path = self.peek_value().to_string();
             self.advance();
@@ -1001,8 +1003,7 @@ impl<'a> Parser<'a> {
             }
 
             // Skip any remaining unquoted junk between file( and the quoted path
-            while self.peek_kind() != TokenKind::QuotedString && self.peek_kind() != TokenKind::Eof
-            {
+            while !self.peek_is_quoted() && self.peek_kind() != TokenKind::Eof {
                 self.advance();
             }
             if self.peek_kind() == TokenKind::Eof {

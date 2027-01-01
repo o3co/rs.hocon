@@ -160,8 +160,7 @@ fn is_safe_unquoted_key(k: &str) -> bool {
 
 /// Render one object key as a segment of a HOCON path expression, quoting it
 /// unless it is a bare identifier (used in error paths). Always a single
-/// line: unlike a rendered value it is never triple-quoted (path expressions
-/// do not allow that), and control characters and the Unicode line /
+/// line: unlike a rendered value it is never triple-quoted, and control characters and the Unicode line /
 /// paragraph separators are escaped.
 #[cfg_attr(not(feature = "serde"), allow(dead_code))]
 pub(crate) fn render_path_key(k: &str) -> String {
@@ -198,8 +197,8 @@ fn render_key(k: &str) -> String {
         k.to_string()
     } else {
         // E18 decision 3: a key that cannot be bare always takes the escaped
-        // double-quoted form, never triple quotes (a triple-quoted key is not
-        // a valid path expression), so an LF key renders as `"a\nb"`.
+        // double-quoted form, never triple quotes (which the parser reads as
+        // a key only since 1.15.0), so an LF key renders as `"a\nb"`.
         escape_quoted(k)
     }
 }
