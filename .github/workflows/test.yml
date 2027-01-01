@@ -94,3 +94,20 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           slug: ${{ github.repository }}
           fail_ci_if_error: false
+
+  # The one check branch protection requires from this workflow: the matrix
+  # names above change with the versions they test, this name does not.
+  # coverage is left out: the test job runs the same tests.
+  tests-passed:
+    name: tests passed
+    needs: [test]
+    # Without always(), a failed need skips this job, and a skipped job
+    # satisfies a required check.
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Every test job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: jq -e 'all(.[]; .result == "success")' <<< "$NEEDS" || { echo "$NEEDS"; exit 1; }
