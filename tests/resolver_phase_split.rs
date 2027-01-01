@@ -30,7 +30,7 @@ fn resolve_tree_resolves_placeholders() {
     let tokens = tokenize("a = ${b}\nb = 1").unwrap();
     let ast = parse_tokens(&tokens).unwrap();
     let tree = build_tree(ast, &base_opts()).unwrap();
-    let obj = resolve_tree(&tree, &base_opts()).unwrap();
+    let obj = resolve_tree(&tree, &base_opts()).unwrap().fields;
     use hocon::value::{HoconValue, ScalarValue};
     assert_eq!(
         obj.get("a"),

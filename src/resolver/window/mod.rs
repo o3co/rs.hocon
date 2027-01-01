@@ -14,7 +14,8 @@
 //! - [`limits`]: the limits after a cycle break (§10.3).
 //! - [`task`]: the resolver's recursion on the heap, so a chain of
 //!   look-backs nests on no thread's stack.
-//! - [`convert`]: translation to and from the public value types, and
+//! - [`convert`]: translation to and from the public value types;
+//!   [`marks`]: what those types cannot show of a resolved value; and
 //!   [`error`]: the module's errors, translated to `HoconError` here, at
 //!   this boundary only. `ScalarValue` is the one public type used inside:
 //!   a plain value type (raw text and its kind), kept as data.
@@ -25,6 +26,7 @@ mod doc;
 mod error;
 mod key;
 mod limits;
+mod marks;
 mod memo;
 mod objects;
 mod resolve;
@@ -40,8 +42,9 @@ use crate::value::HoconValue;
 
 use super::types::InternalResolveOptions;
 
-pub(crate) use convert::KeyShape;
+pub(crate) use convert::{resolved_kept, KeyShape};
 pub(crate) use doc::DObj as Tree;
+pub use marks::Marks;
 
 /// A document's tree, every assignment kept (phase 1).
 pub(crate) fn build(ast: AstNode, opts: &InternalResolveOptions) -> Result<Tree, HoconError> {
@@ -50,15 +53,15 @@ pub(crate) fn build(ast: AstNode, opts: &InternalResolveOptions) -> Result<Tree,
         .map_err(error::Error::into_hocon)
 }
 
-/// Resolve a tree (phase 2): the root object's fields as public values; under
-/// `allow_unresolved` a value kept unresolved is a placeholder. `documents`
+/// Resolve a tree (phase 2): the root object's fields as public values, and
+/// its marks; under `allow_unresolved` a value kept unresolved is a placeholder. `documents`
 /// are the trees `tree` stands for, whose values the limits count (§10.3 V):
 /// `tree` itself, or the receiver and the source of a `resolve_with`.
 pub(crate) fn resolve(
     tree: &Tree,
     documents: &[&Tree],
     opts: &InternalResolveOptions,
-) -> Result<IndexMap<String, HoconValue>, HoconError> {
+) -> Result<(IndexMap<String, HoconValue>, Marks), HoconError> {
     let root = resolve_model(tree, documents, opts).map_err(error::Error::into_hocon)?;
     Ok(convert::to_hocon_fields(&root))
 }
@@ -85,9 +88,19 @@ pub(crate) fn with_fallback(receiver: &Tree, fallback: &Tree) -> Tree {
     doc::merge_trees(receiver, fallback)
 }
 
+/// `resolve_with`: the receiver's assignments on top of the source's.
+pub(crate) fn over_source(receiver: &Tree, source: &Tree) -> Tree {
+    doc::merge_over_source(receiver, source)
+}
+
+/// The marks of a `resolve_with` result, from those of the merged tree's.
+pub(crate) fn marks_of_receiver(marks: &Marks, receiver: &Tree) -> Marks {
+    marks.of_receiver(receiver)
+}
+
 /// A resolved object as a tree (a Config without a tree of its own).
-pub(crate) fn tree_from_values(m: &IndexMap<String, HoconValue>) -> Tree {
-    convert::from_hocon_map(m)
+pub(crate) fn tree_from_values(m: &IndexMap<String, HoconValue>, marks: &Marks) -> Tree {
+    convert::from_hocon_map(m, marks)
 }
 
 /// The keys `tree` defines: what `resolve_with` keeps of a result.
@@ -96,8 +109,8 @@ pub(crate) fn key_shape(tree: &Tree) -> KeyShape {
 }
 
 /// A tree not resolved yet as public values, each value that is not
-/// resolved a placeholder.
-pub(crate) fn pending_view(tree: &Tree) -> IndexMap<String, HoconValue> {
+/// resolved a placeholder, and its marks.
+pub(crate) fn pending_view(tree: &Tree) -> (IndexMap<String, HoconValue>, Marks) {
     convert::pending_view(tree)
 }
 

@@ -9,11 +9,12 @@ mod window;
 
 use crate::error::{HoconError, ParseError};
 use crate::parser::AstNode;
-use crate::value::HoconValue;
+use crate::value::{HoconValue, Kept};
 use indexmap::IndexMap;
 
 pub use types::InternalResolveOptions;
 pub(crate) use window::KeyShape;
+pub use window::Marks;
 
 // ---- Public entry points ----
 
@@ -23,10 +24,25 @@ pub(crate) use window::KeyShape;
 #[derive(Debug, Clone)]
 pub struct Tree(pub(crate) window::Tree);
 
+/// The root object of a resolve result: its fields, and what the public
+/// values cannot show of them. Not part of the stable API.
+#[doc(hidden)]
+#[derive(Debug, Clone, Default)]
+pub struct Resolved {
+    pub fields: IndexMap<String, HoconValue>,
+    pub(crate) marks: Marks,
+}
+
+impl From<(IndexMap<String, HoconValue>, Marks)> for Resolved {
+    fn from((fields, marks): (IndexMap<String, HoconValue>, Marks)) -> Self {
+        Resolved { fields, marks }
+    }
+}
+
 /// Parse-and-resolve: phase 1 and phase 2 at once.
-pub fn resolve(ast: AstNode, opts: &InternalResolveOptions) -> Result<HoconValue, HoconError> {
+pub fn resolve(ast: AstNode, opts: &InternalResolveOptions) -> Result<Resolved, HoconError> {
     let tree = build_tree(ast, opts)?;
-    Ok(HoconValue::Object(resolve_tree(&tree, opts)?))
+    resolve_tree(&tree, opts)
 }
 
 /// Phase 1: the document tree (includes expanded, nothing resolved).
@@ -41,31 +57,35 @@ pub fn build_tree(ast: AstNode, opts: &InternalResolveOptions) -> Result<Tree, H
     window::build(ast, opts).map(Tree)
 }
 
-/// Phase 2: resolve a tree; the root object's fields. Under
-/// `allow_unresolved`, a value kept unresolved is a placeholder.
-pub fn resolve_tree(
-    tree: &Tree,
-    opts: &InternalResolveOptions,
-) -> Result<IndexMap<String, HoconValue>, HoconError> {
-    window::resolve(&tree.0, &[&tree.0], opts)
+/// Phase 2: resolve a tree. Under `allow_unresolved`, a value kept unresolved
+/// is a placeholder.
+pub fn resolve_tree(tree: &Tree, opts: &InternalResolveOptions) -> Result<Resolved, HoconError> {
+    window::resolve(&tree.0, &[&tree.0], opts).map(Resolved::from)
 }
 
 /// `resolve_with`: `receiver` on top of `source`, resolved together. Returns
-/// the merged tree too.
+/// the merged tree too. The marks are the merged tree's: see
+/// [`marks_of_receiver`].
 pub(crate) fn resolve_trees_with(
     receiver: &Tree,
     source: &Tree,
     opts: &InternalResolveOptions,
-) -> Result<(IndexMap<String, HoconValue>, Tree), HoconError> {
-    let merged = with_fallback_tree(receiver, source);
-    let fields = window::resolve(&merged.0, &[&receiver.0, &source.0], opts)?;
-    Ok((fields, merged))
+) -> Result<(Resolved, Tree), HoconError> {
+    let merged = Tree(window::over_source(&receiver.0, &source.0));
+    let (fields, marks) = window::resolve(&merged.0, &[&receiver.0, &source.0], opts)?;
+    Ok((Resolved { fields, marks }, merged))
+}
+
+/// The marks of a result whose tree also held a `resolve_with` source's
+/// values: `receiver` is that tree without them.
+pub(crate) fn marks_of_receiver(marks: &Marks, receiver: &Tree) -> Marks {
+    window::marks_of_receiver(marks, &receiver.0)
 }
 
 /// Whether the tree, as the getters see it before resolving, holds a value
 /// that is not resolved.
 pub fn contains_placeholders(tree: &Tree) -> bool {
-    contains_placeholders_in_hocon_map(&pending_view(tree))
+    contains_placeholders_in_hocon_map(&pending_view(tree).fields)
 }
 
 /// §8.3 `withFallback` on two trees.
@@ -73,9 +93,14 @@ pub(crate) fn with_fallback_tree(receiver: &Tree, fallback: &Tree) -> Tree {
     Tree(window::with_fallback(&receiver.0, &fallback.0))
 }
 
-/// A resolved object's values as a tree.
-pub(crate) fn tree_from_values(m: &IndexMap<String, HoconValue>) -> Tree {
-    Tree(window::tree_from_values(m))
+/// A resolved object's values, with their marks, as a tree.
+pub(crate) fn tree_from_values(m: &IndexMap<String, HoconValue>, marks: &Marks) -> Tree {
+    Tree(window::tree_from_values(m, marks))
+}
+
+/// A kept value that is resolved as a whole as a public value, and its marks.
+pub(crate) fn resolved_kept(k: &Kept) -> (HoconValue, Marks) {
+    window::resolved_kept(k)
 }
 
 /// The keys `tree` defines: what `resolve_with` keeps of a result.
@@ -84,8 +109,8 @@ pub(crate) fn key_shape(tree: &Tree) -> KeyShape {
 }
 
 /// A tree as public values, each value not resolved yet a placeholder.
-pub(crate) fn pending_view(tree: &Tree) -> IndexMap<String, HoconValue> {
-    window::pending_view(&tree.0)
+pub(crate) fn pending_view(tree: &Tree) -> Resolved {
+    window::pending_view(&tree.0).into()
 }
 
 /// Test support: the kept form (the model corpora's encoding, JSON text) and
@@ -131,7 +156,8 @@ mod tests {
     fn resolve_str_with_env(input: &str, env: &HashMap<String, String>) -> HoconValue {
         let tokens = tokenize(input).unwrap();
         let ast = parse_tokens(&tokens).unwrap();
-        resolve(ast, &InternalResolveOptions::new(env.clone())).unwrap()
+        let root = resolve(ast, &InternalResolveOptions::new(env.clone())).unwrap();
+        HoconValue::Object(root.fields)
     }
 
     fn obj(v: &HoconValue) -> &IndexMap<String, HoconValue> {

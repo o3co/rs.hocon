@@ -13,7 +13,8 @@ use crate::value::{HoconValue, Kept, PlaceholderValue};
 
 use super::doc::{DConcat, DObj, DSlot, DSubst, DVal};
 use super::key::path_key;
-use super::objects::Obj;
+use super::marks::Marks;
+use super::objects::{is_whitespace_string, Obj};
 use super::values::{Concat, Path, Slot, Subst, Val};
 
 // ------------------------------------------------------------- load
@@ -64,14 +65,15 @@ fn load_val(v: &DVal, path: &Path) -> Val {
 // ------------------------------------------------------------- public values in
 
 /// A resolved public object as a document tree (a resolved `Config` handed
-/// to `with_fallback` / `resolve_with`, a `.properties` include). A string
-/// counts as quoted, as in Lightbend's `fromAnyRef`.
-pub(crate) fn from_hocon_map(m: &IndexMap<String, HoconValue>) -> DObj {
-    object_at(m, &[])
+/// to `with_fallback` / `resolve_with`, a `.properties` include). An object
+/// does not ignore fallbacks and a string counts as quoted, as in Lightbend's
+/// `fromAnyRef`, unless its `marks` say otherwise.
+pub(crate) fn from_hocon_map(m: &IndexMap<String, HoconValue>, marks: &Marks) -> DObj {
+    object_at(m, marks, &[])
 }
 
 /// The object `m` whose own path is `path`.
-fn object_at(m: &IndexMap<String, HoconValue>, path: &[String]) -> DObj {
+fn object_at(m: &IndexMap<String, HoconValue>, marks: &Marks, path: &[String]) -> DObj {
     let fields = m
         .iter()
         .map(|(k, v)| {
@@ -80,13 +82,13 @@ fn object_at(m: &IndexMap<String, HoconValue>, path: &[String]) -> DObj {
                 HoconValue::Placeholder(p) => kept_stack(&p.kept, &path),
                 _ => None,
             };
-            let slot = slot.unwrap_or_else(|| DSlot::one(from_hocon(v, &path)));
+            let slot = slot.unwrap_or_else(|| DSlot::one(from_hocon(v, marks.field(k), &path)));
             (k.clone(), slot)
         })
         .collect();
     DObj {
         fields,
-        flag: false,
+        flag: marks.ignores_fallbacks(),
     }
 }
 
@@ -146,11 +148,16 @@ fn from_kept(k: &Kept, path: &[String]) -> Option<DVal> {
     })
 }
 
-fn from_hocon(v: &HoconValue, path: &[String]) -> DVal {
+fn from_hocon(v: &HoconValue, marks: &Marks, path: &[String]) -> DVal {
     match v {
-        HoconValue::Object(m) => DVal::Obj(object_at(m, path)),
-        HoconValue::Array(items) => DVal::List(items.iter().map(|v| from_hocon(v, path)).collect()),
-        HoconValue::Scalar(s) => DVal::scalar(s.clone(), true),
+        HoconValue::Object(m) => DVal::Obj(object_at(m, marks, path)),
+        HoconValue::Array(items) => DVal::List(
+            items
+                .iter()
+                .map(|v| from_hocon(v, &Marks::default(), path))
+                .collect(),
+        ),
+        HoconValue::Scalar(s) => DVal::scalar(s.clone(), !marks.unquoted_whitespace()),
         // Not the placeholder of a Config that keeps its own tree (that tree
         // is merged instead), but of one built from values (`get_config`).
         HoconValue::Placeholder(p) => match p.kept.as_slice() {
@@ -211,28 +218,84 @@ fn placeholder(kept: Vec<Kept>) -> PlaceholderValue {
     }
 }
 
-/// A resolved object's fields as public values. Under `allow_unresolved` a
-/// field may keep several entries, or an unresolved value: a placeholder.
-pub(crate) fn to_hocon_fields(o: &Rc<Obj>) -> IndexMap<String, HoconValue> {
-    o.fields()
-        .iter()
-        .map(|(k, s)| {
+/// Public fields and the object's marks, from each field's value and marks.
+fn object_of(
+    ignores_fallbacks: bool,
+    fields: impl Iterator<Item = (String, (HoconValue, Marks))>,
+) -> (IndexMap<String, HoconValue>, Marks) {
+    let mut marks = Marks::object(ignores_fallbacks);
+    let fields = fields
+        .map(|(k, (v, m))| {
+            marks.set_field(&k, m);
+            (k, v)
+        })
+        .collect();
+    (fields, marks)
+}
+
+/// A public list: nothing inside it has marks.
+fn list_of(items: impl Iterator<Item = (HoconValue, Marks)>) -> (HoconValue, Marks) {
+    let items = items.map(|(v, _)| v).collect();
+    (HoconValue::Array(items), Marks::default())
+}
+
+/// A placeholder keeps what it stands for itself ([`Kept`]), so it has no
+/// marks.
+fn kept_value(kept: Vec<Kept>) -> (HoconValue, Marks) {
+    (HoconValue::Placeholder(placeholder(kept)), Marks::default())
+}
+
+/// A resolved object's fields as public values, and its marks. Under
+/// `allow_unresolved` a field may keep several entries, or an unresolved
+/// value: a placeholder.
+pub(crate) fn to_hocon_fields(o: &Rc<Obj>) -> (IndexMap<String, HoconValue>, Marks) {
+    object_of(
+        o.flag(),
+        o.fields().iter().map(|(k, s)| {
             let v = if s.stack.len() == 1 {
                 to_hocon(&s.stack[0])
             } else {
-                HoconValue::Placeholder(placeholder(s.stack.iter().map(kept).collect()))
+                kept_value(s.stack.iter().map(kept).collect())
             };
             (k.clone(), v)
-        })
-        .collect()
+        }),
+    )
 }
 
-fn to_hocon(v: &Val) -> HoconValue {
+fn to_hocon(v: &Val) -> (HoconValue, Marks) {
     match v {
-        Val::Scalar(s) => HoconValue::Scalar(s.value.clone()),
-        Val::Lst(l) => HoconValue::Array(l.items.iter().map(to_hocon).collect()),
-        Val::Obj(o) => HoconValue::Object(to_hocon_fields(o)),
-        _ => HoconValue::Placeholder(placeholder(vec![kept(v)])),
+        Val::Scalar(s) => (
+            HoconValue::Scalar(s.value.clone()),
+            Marks::scalar(is_whitespace_string(v)),
+        ),
+        Val::Lst(l) => list_of(l.items.iter().map(to_hocon)),
+        Val::Obj(o) => {
+            let (fields, marks) = to_hocon_fields(o);
+            (HoconValue::Object(fields), marks)
+        }
+        _ => kept_value(vec![kept(v)]),
+    }
+}
+
+/// A kept value that is resolved as a whole ([`Kept::is_resolved`]) as a
+/// public value, and its marks.
+pub(crate) fn resolved_kept(k: &Kept) -> (HoconValue, Marks) {
+    match k {
+        Kept::Scalar { value, quoted } => (
+            HoconValue::Scalar(value.clone()),
+            Marks::scalar(DVal::scalar(value.clone(), *quoted).is_whitespace_string()),
+        ),
+        Kept::List(items) => list_of(items.iter().map(resolved_kept)),
+        Kept::Obj { fields, flag } => {
+            let (fields, marks) = object_of(
+                *flag,
+                fields
+                    .iter()
+                    .map(|(k, st)| (k.clone(), resolved_kept(&st[0]))),
+            );
+            (HoconValue::Object(fields), marks)
+        }
+        _ => unreachable!("a resolved kept value holds no unresolved part"),
     }
 }
 
@@ -288,33 +351,38 @@ fn kept(v: &Val) -> Kept {
 
 // ------------------------------------------------------------- not resolved yet
 
-/// A tree not resolved yet as public values: an object with a single
-/// assignment is walked into, a resolved value is converted, and anything
-/// else (a substitution, a concatenation, a field with several assignments,
-/// a list holding a substitution) is a placeholder.
-pub(crate) fn pending_view(o: &DObj) -> IndexMap<String, HoconValue> {
-    o.fields
-        .iter()
-        .map(|(k, s)| {
+/// A tree not resolved yet as public values, and the root object's marks: an
+/// object with a single assignment is walked into, a resolved value is
+/// converted, and anything else (a substitution, a concatenation, a field
+/// with several assignments, a list holding a substitution) is a placeholder.
+pub(crate) fn pending_view(o: &DObj) -> (IndexMap<String, HoconValue>, Marks) {
+    object_of(
+        o.flag,
+        o.fields.iter().map(|(k, s)| {
             let v = match s.stack.as_slice() {
-                [DVal::Obj(inner)] => HoconValue::Object(pending_view(inner)),
-                // A single list keeps its structure: only its unresolved
-                // items are placeholders.
-                [one @ DVal::List(_)] => doc_to_hocon(one),
+                // A single object or list keeps its structure: only its
+                // unresolved parts are placeholders.
+                [one @ (DVal::Obj(_) | DVal::List(_))] => doc_to_hocon(one),
                 [one] if one.is_resolved() => doc_to_hocon(one),
-                st => HoconValue::Placeholder(placeholder(st.iter().rev().map(doc_kept).collect())),
+                st => kept_value(st.iter().rev().map(doc_kept).collect()),
             };
             (k.clone(), v)
-        })
-        .collect()
+        }),
+    )
 }
 
-fn doc_to_hocon(v: &DVal) -> HoconValue {
+fn doc_to_hocon(v: &DVal) -> (HoconValue, Marks) {
     match v {
-        DVal::Scalar { value, .. } => HoconValue::Scalar(value.clone()),
-        DVal::List(items) => HoconValue::Array(items.iter().map(doc_to_hocon).collect()),
-        DVal::Obj(o) => HoconValue::Object(pending_view(o)),
-        _ => HoconValue::Placeholder(placeholder(vec![doc_kept(v)])),
+        DVal::Scalar { value, .. } => (
+            HoconValue::Scalar(value.clone()),
+            Marks::scalar(v.is_whitespace_string()),
+        ),
+        DVal::List(items) => list_of(items.iter().map(doc_to_hocon)),
+        DVal::Obj(o) => {
+            let (fields, marks) = pending_view(o);
+            (HoconValue::Object(fields), marks)
+        }
+        _ => kept_value(vec![doc_kept(v)]),
     }
 }
 

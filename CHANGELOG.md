@@ -137,7 +137,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Removed** (doc-hidden internals of `hocon::resolver`): `ResObj` with its
   `prior_values` and `reset_keys`, `ResolverValue`, `SubstPlaceholder`,
   `ConcatPlaceholder` and `merge_unresolved`. `build_tree` now returns a
-  `Tree` and `resolve_tree` takes `&Tree` and returns the root's fields;
+  `Tree`; `resolve_tree` takes `&Tree`, and it and `resolve` return a
+  `Resolved` holding the root's fields;
   errors are `HoconError`.
 
   **Recursion and bounds**: the resolver keeps its nesting on the heap, and
@@ -190,6 +191,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **BREAKING: a resolved `Config` merges as it did before it was resolved**
+  ([xx.hocon#67](https://github.com/o3co/xx.hocon/issues/67), E12 decision 5),
+  as in Lightbend. Resolving used to lose two things that `with_fallback` and
+  `resolve_with` need:
+  - **An object that replaced a non-object value takes nothing from a
+    fallback.** `a = null`, `a = {x = 1}` with a fallback `a { helper = 0 }`
+    is `{a: {x: 1}}`; it was `{a: {helper: 0, x: 1}}` once the first
+    `Config` was resolved. This also holds for a `Config` taken out with
+    `get_config`: `get_config("a")` of this document ignores every fallback.
+    **Workaround**: to let the fallback's keys in, remove the earlier
+    non-object assignment.
+  - **Unquoted whitespace is still dropped after a list or an object.** With
+    `x = ${?p} ${?q}` resolved first and both undefined, `a = [1]${x}` merged
+    over it is `[1]`; it was a type error.
+  - **`resolve_with`** keeps both for the receiver's values, and a source's
+    object does not pass on that it ignores fallbacks. A substitution now
+    also finds a key that only the source has, below a receiver's object that
+    replaced a non-object value: `a = null`, `a = {x = 1}`, `b = ${a.z}` with
+    a source `a.z = 2` gives `b = 2`; it was an unresolved substitution.
 - **BREAKING: a dotted key counts towards the 128-level nesting limit
   ([#205](https://github.com/o3co/rs.hocon/issues/205)).** `a.b.c = 1` nests
   as deep as `a { b { c = 1 } }`, but was not counted, so a key of a few
