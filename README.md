@@ -516,7 +516,7 @@ Measured on Apple M5 Pro (v1.15.0) with [Criterion](https://github.com/bheisler/
 | Depth 10 nesting | ~26,000 | ~38 µs |
 | Depth 20 nesting | ~17,000 | ~57 µs |
 
-For typical application configs (loaded once at startup), the parsing cost is negligible — even a 1,000-key config parses in about 1 ms.
+For typical application configs (loaded once at startup), the parsing cost is negligible — even for a 1,000-key config, parsing and one lookup take about 1 ms.
 
 ## Comparison
 
