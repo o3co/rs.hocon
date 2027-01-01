@@ -970,7 +970,7 @@ impl<'a> Parser<'a> {
         // ── Standard include forms: bare / file() ────────────────────────────
 
         let path;
-        let mut is_file = false;
+        let mut is_file = file_prefix_consumed;
         if self.peek_kind() == TokenKind::QuotedString {
             // Simple: include required("path") or include "path"
             path = self.peek_value().to_string();
@@ -1024,7 +1024,7 @@ impl<'a> Parser<'a> {
             append: false,
             pos: p,
         };
-        let wrappers = usize::from(required) + usize::from(is_file || file_prefix_consumed);
+        let wrappers = usize::from(required) + usize::from(is_file);
         Ok((field, wrappers))
     }
 
