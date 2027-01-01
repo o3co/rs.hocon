@@ -502,21 +502,21 @@ defaults { size = 20 }  # merges: color stays, size updated
 
 ## Performance
 
-Measured with [Criterion](https://github.com/bheisler/criterion.rs). Each iteration includes parsing and a `get_string` lookup. Run `cargo bench` to reproduce.
+Measured on Apple M5 Pro (v1.15.0) with [Criterion](https://github.com/bheisler/criterion.rs). Each iteration includes parsing and a `get_string` lookup. Run `cargo bench` to reproduce.
 
 | Scenario | ops/sec | Time per op |
 |---|---|---|
-| Small config (10 keys) | ~62,000 | ~16 µs |
-| Medium config (100 keys) | ~19,000 | ~52 µs |
-| Large config (1,000 keys) | ~2,400 | ~408 µs |
-| 10 substitutions | ~37,000 | ~27 µs |
-| 50 substitutions | ~12,000 | ~86 µs |
-| 100 substitutions | ~6,400 | ~156 µs |
-| Depth 5 nesting | ~58,000 | ~17 µs |
-| Depth 10 nesting | ~50,000 | ~20 µs |
-| Depth 20 nesting | ~39,000 | ~26 µs |
+| Small config (10 keys) | ~35,000 | ~28 µs |
+| Medium config (100 keys) | ~8,800 | ~114 µs |
+| Large config (1,000 keys) | ~1,100 | ~932 µs |
+| 10 substitutions | ~21,000 | ~48 µs |
+| 50 substitutions | ~6,200 | ~162 µs |
+| 100 substitutions | ~3,300 | ~304 µs |
+| Depth 5 nesting | ~33,000 | ~30 µs |
+| Depth 10 nesting | ~26,000 | ~38 µs |
+| Depth 20 nesting | ~17,000 | ~57 µs |
 
-For typical application configs (loaded once at startup), the parsing cost is negligible — even a 1,000-key config parses in under 0.5 ms.
+For typical application configs (loaded once at startup), the parsing cost is negligible — even a 1,000-key config parses in about 1 ms.
 
 ## Comparison
 
