@@ -33,7 +33,7 @@
 use indexmap::IndexMap;
 
 use super::{config_from_object, AdapterError};
-use crate::depth::MAX_DOCUMENT_DEPTH;
+use crate::depth::{document_too_deep, MAX_DOCUMENT_DEPTH};
 use crate::value::{HoconValue, ScalarValue};
 use crate::Config;
 
@@ -307,11 +307,7 @@ impl<'a> Parser<'a> {
     /// aborts the process rather than raising.
     fn check_depth(&self, depth: usize) -> Result<(), String> {
         if depth >= MAX_DOCUMENT_DEPTH {
-            return Err(self.err(format!(
-                "document nests deeper than {MAX_DOCUMENT_DEPTH} levels; this \
-                 limit exists because exhausting the stack in Rust aborts the \
-                 process rather than raising"
-            )));
+            return Err(self.err(document_too_deep()));
         }
         Ok(())
     }

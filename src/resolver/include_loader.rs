@@ -1,3 +1,4 @@
+use crate::depth::{document_too_deep, MAX_DOCUMENT_DEPTH};
 use crate::error::{ResolveError, ResolveErrorKind};
 use crate::value::HoconValue;
 use std::fs;
@@ -16,11 +17,14 @@ pub(crate) enum Source {
 /// The sources an `include` reads, in the order they merge (a later one
 /// on top): one file, or for a path without an extension each of its
 /// `.properties`, `.json` and `.conf` that exists. None for a missing
-/// optional include.
+/// optional include. `level` is how deep the included keys go, from the root
+/// of the outermost document: each file is held to the nesting limit from
+/// there.
 pub(crate) fn load_include_sources(
     include_path: &str,
     required: bool,
     is_file: bool,
+    level: usize,
     line: usize,
     col: usize,
     opts: &InternalResolveOptions,
@@ -43,7 +47,7 @@ pub(crate) fn load_include_sources(
 
     if has_extension {
         // Exact path: try only this candidate, silently ignore if file not found (unless required)
-        return match load_single_include(&abs_path, opts) {
+        return match load_single_include(&abs_path, level, opts) {
             Ok(src) => Ok(vec![src]),
             Err(_) if !abs_path.exists() => {
                 if required {
@@ -66,7 +70,7 @@ pub(crate) fn load_include_sources(
     let mut found = Vec::new();
     for ext in &extensions {
         let candidate = abs_path.with_extension(ext);
-        match load_single_include(&candidate, opts) {
+        match load_single_include(&candidate, level, opts) {
             Ok(src) => found.push(src),
             Err(e) => {
                 if candidate.exists() {
@@ -112,8 +116,18 @@ fn include_identity(candidate: &std::path::Path) -> std::path::PathBuf {
     }
 }
 
+/// How many objects nest in a `.properties` file's values: at most one per
+/// key segment, which the reader caps.
+fn levels(v: &HoconValue) -> usize {
+    match v {
+        HoconValue::Object(fields) => 1 + fields.values().map(levels).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
 fn load_single_include(
     candidate: &std::path::Path,
+    level: usize,
     opts: &InternalResolveOptions,
 ) -> Result<Source, ResolveError> {
     // Circular include detection — check against IncludeKey::Path entries
@@ -145,6 +159,16 @@ fn load_single_include(
             line: 0,
             col: 0,
         })?;
+        // The object itself is `level`, where its keys go.
+        if level - 1 + levels(&hv) > MAX_DOCUMENT_DEPTH {
+            return Err(ResolveError {
+                kind: ResolveErrorKind::Other,
+                message: document_too_deep(),
+                path: candidate.display().to_string(),
+                line: 0,
+                col: 0,
+            });
+        }
         if let HoconValue::Object(fields) = hv {
             return Ok(Source::Properties(fields));
         }
@@ -164,7 +188,7 @@ fn load_single_include(
     // object AST contributing `{}`. The former #105 Lightbend-compat carve-out
     // is now simply the rule, uniform with top-level parses (src/lib.rs) and
     // E11 package includes.
-    let ast = crate::parser::parse_tokens(&tokens).map_err(|e| ResolveError {
+    let ast = crate::parser::parse_included(&tokens, level).map_err(|e| ResolveError {
         kind: ResolveErrorKind::Other,
         message: e.message,
         path: candidate.display().to_string(),
@@ -210,6 +234,7 @@ pub(crate) fn load_package_source(
     identifier: &str,
     file: &str,
     required: bool,
+    level: usize,
     line: usize,
     col: usize,
     opts: &InternalResolveOptions,
@@ -263,7 +288,7 @@ pub(crate) fn load_package_source(
         col: e.col,
     })?;
 
-    let ast = crate::parser::parse_tokens(&tokens).map_err(|e| ResolveError {
+    let ast = crate::parser::parse_included(&tokens, level).map_err(|e| ResolveError {
         kind: ResolveErrorKind::Other,
         message: e.message,
         path: format!("package({:?}, {:?})", identifier, file),

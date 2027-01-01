@@ -1,4 +1,4 @@
-use crate::depth::MAX_DOCUMENT_DEPTH;
+use crate::depth::{document_too_deep, MAX_DOCUMENT_DEPTH};
 use crate::error::ParseError;
 use crate::lexer::{Segment, Token, TokenKind};
 use crate::value::{ScalarType, ScalarValue};
@@ -50,6 +50,9 @@ pub enum AstNode {
         path: String,
         required: bool,
         is_file: bool,
+        /// How many levels hold the included keys, from the root of the
+        /// outermost document: what the included file counts on from.
+        level: usize,
         pos: Pos,
     },
     /// `include package("identifier", "file")` — E11 package-include qualifier.
@@ -63,6 +66,8 @@ pub enum AstNode {
         identifier: String,
         file: String,
         required: bool,
+        /// As in [`Include`](AstNode::Include).
+        level: usize,
         pos: Pos,
     },
 }
@@ -77,10 +82,18 @@ pub struct AstField {
 
 /// Entry point: parse a slice of tokens into an AST.
 pub fn parse_tokens(tokens: &[Token]) -> Result<AstNode, ParseError> {
+    parse_included(tokens, 1)
+}
+
+/// Parse an included document whose root's keys go into an object `level`
+/// levels deep (1: the root of the outermost document), so that the nesting
+/// limit holds for the document the includes make together.
+pub(crate) fn parse_included(tokens: &[Token], level: usize) -> Result<AstNode, ParseError> {
     let mut parser = Parser {
         tokens,
         pos: 0,
-        depth: 0,
+        // The root object enters one level, the one its keys go into.
+        depth: level - 1,
     };
     parser.skip(&[TokenKind::Newline]);
     if parser.peek_kind() == TokenKind::LBrace {
@@ -268,11 +281,7 @@ impl<'a> Parser<'a> {
         // limit for an error path to unwind through.
         if self.depth + levels > MAX_DOCUMENT_DEPTH {
             return Err(ParseError {
-                message: format!(
-                    "document nests deeper than {MAX_DOCUMENT_DEPTH} levels; this \
-                     limit exists because exhausting the stack in Rust aborts the \
-                     process rather than raising"
-                ),
+                message: document_too_deep(),
                 line: pos.line,
                 col: pos.col,
             });
@@ -950,6 +959,7 @@ impl<'a> Parser<'a> {
                         identifier,
                         file: file_arg,
                         required,
+                        level: self.depth,
                         pos: p.clone(),
                     },
                     append: false,
@@ -1031,6 +1041,7 @@ impl<'a> Parser<'a> {
                 path,
                 required,
                 is_file,
+                level: self.depth,
                 pos: p.clone(),
             },
             append: false,

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **BREAKING: the limit of 128 nesting levels holds for a document and its
+  includes together** ([#251](https://github.com/o3co/rs.hocon/issues/251)).
+  Each included file started again at zero, so a few deep files, one included
+  inside the other, could exhaust the stack and abort the process. An included
+  file (also a `.properties` file or a package) now counts on from the place it
+  is included at. Past the limit, loading fails with a `ResolveError` that names
+  the included file. If a config is affected, include the deep file nearer the
+  root and refer to it with a substitution.
+- **BREAKING: the `yaml` adapter refuses a document nested deeper than 128
+  levels** ([#251](https://github.com/o3co/rs.hocon/issues/251)), with an
+  `AdapterError`. It had no limit, and deep text aborted the process. An alias
+  counts as deep as the node it stands for. `from_value` holds a tree you
+  decoded yourself to the same limit. Flatten such a document before loading it.
+
 ## [1.15.0] - 2027-01-01
 
 **Minor, with breaking changes.** rs.hocon now reads substitutions,

@@ -9,7 +9,9 @@
 //! single long string. ts.hocon and py.hocon cap the same mapping at the same
 //! number, so a name that mounts in one implementation mounts in the other.
 //!
-//! [`MAX_DOCUMENT_DEPTH`] bounds nesting in the document itself. The sibling
+//! [`MAX_DOCUMENT_DEPTH`] bounds nesting in the document itself, counted through
+//! its includes: an included file counts on from the object it is included in.
+//! The `json5` and `yaml` adapters hold their documents to it too. The sibling
 //! implementations do *not* cap this: they catch the interpreter's or engine's
 //! own error (`RecursionError`, `RangeError`) and rethrow it as their own type,
 //! so a deep document fails cleanly without anyone having to name a number.
@@ -56,6 +58,15 @@ pub(crate) const MAX_PATH_SEGMENTS: usize = 64;
 /// this crate caps what the siblings catch, and why the number is 128.
 pub(crate) const MAX_DOCUMENT_DEPTH: usize = 128;
 
+/// The message for a document past [`MAX_DOCUMENT_DEPTH`].
+pub(crate) fn document_too_deep() -> String {
+    format!(
+        "document nests deeper than {MAX_DOCUMENT_DEPTH} levels; this \
+         limit exists because exhausting the stack in Rust aborts the \
+         process rather than raising"
+    )
+}
+
 /// Ceiling on how deep the value of a substitution may nest: objects, lists,
 /// and what is kept unresolved under `allow_unresolved` (rs#220, rs#245).
 ///
@@ -79,10 +90,8 @@ pub(crate) const MAX_DOCUMENT_DEPTH: usize = 128;
 /// # Why 256
 ///
 /// Twice [`MAX_DOCUMENT_DEPTH`], so a value inside 128 levels of a document
-/// makes 384. (That limit counts the braces and brackets of one file; included
-/// files and dotted keys can add more levels, which nothing bounds yet.) On the 2 MiB a spawned thread gets, that
-/// leaves more than 5 KiB for one level. What a level needs depends on the
-/// platform: theoretically about 2 KiB for objects in a debug build on
+/// makes 384. On the 2 MiB a spawned thread gets, that leaves more than 5 KiB
+/// for one level. What a level needs depends on the platform: theoretically about 2 KiB for objects in a debug build on
 /// aarch64 macOS, and more on Windows, where 620 levels overflowed 2 MiB
 /// (over 3.3 KiB each). `tests/issue220_self_ref_chain_depth.rs` runs the
 /// walks over such a value on small threads, so each platform CI has checks it.

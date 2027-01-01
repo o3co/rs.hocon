@@ -107,12 +107,14 @@ impl<'a> Builder<'a> {
                 path: include_path,
                 required,
                 is_file,
+                level,
                 pos,
             } => (
                 include_loader::load_include_sources(
                     &include_path,
                     required,
                     is_file,
+                    level,
                     pos.line,
                     pos.col,
                     self.opts,
@@ -124,6 +126,7 @@ impl<'a> Builder<'a> {
                 identifier,
                 file,
                 required,
+                level,
                 pos,
                 ..
             } => (
@@ -131,6 +134,7 @@ impl<'a> Builder<'a> {
                     &identifier,
                     &file,
                     required,
+                    level,
                     pos.line,
                     pos.col,
                     self.opts,

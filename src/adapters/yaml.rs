@@ -3,7 +3,8 @@
 //! This is a HOCON library, not a YAML implementation, and the API keeps that
 //! boundary. What this module owns is the decoded-tree → HOCON step, exposed
 //! directly as [`from_value`]: root must be a mapping, `${...}` stays literal,
-//! NaN and infinity are refused, a multi-document stream is refused. How YAML
+//! NaN and infinity are refused, a multi-document stream is refused, and so is
+//! a document nested deeper than 128 levels, aliases followed. How YAML
 //! *text* becomes a tree — whether `010` is 8 or 10, whether `no` is a boolean
 //! — is the YAML library's answer, not a contract here.
 //!
@@ -12,17 +13,23 @@
 //! the tree to [`from_value`]; that is the supported way to swap parsers, and
 //! it keeps the choice, and its consequences, in the caller's hands.
 
+use std::collections::HashMap;
+
 use indexmap::IndexMap;
+use yaml_rust2::parser::{Event, Parser};
 use yaml_rust2::{Yaml, YamlLoader};
 
 use super::{config_from_object, AdapterError};
+use crate::depth::{document_too_deep, MAX_DOCUMENT_DEPTH};
 use crate::value::{HoconValue, ScalarValue};
 use crate::Config;
 
 /// Read YAML text with this module's default library.
 pub fn parse(input: &str, origin: Option<&str>) -> Result<Config, AdapterError> {
-    let docs = YamlLoader::load_from_str(super::strip_bom(input))
-        .map_err(|e| AdapterError::new(format!("yaml: {e}")))?;
+    let text = super::strip_bom(input);
+    check_depth(text)?;
+    let docs =
+        YamlLoader::load_from_str(text).map_err(|e| AdapterError::new(format!("yaml: {e}")))?;
     if docs.len() > 1 {
         return Err(AdapterError::new(
             "yaml: multi-document streams are not supported (spec F5.7); a config is one document",
@@ -37,6 +44,52 @@ pub fn parse(input: &str, origin: Option<&str>) -> Result<Config, AdapterError> 
         )),
         Some(doc) => from_value(&doc, origin),
     }
+}
+
+/// Hold the text to [`MAX_DOCUMENT_DEPTH`] before the library loads it: the
+/// loader recurses once per level, and so do copying and dropping the tree it
+/// builds. The library's event reader keeps its own stack on the heap. An alias
+/// nests as deep as the node it stands for, because the loader copies that node
+/// there.
+fn check_depth(text: &str) -> Result<(), AdapterError> {
+    // The collections open around the next event: the anchor, and how deep the
+    // tallest node in it so far nests.
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    // How deep each anchored collection nests.
+    let mut anchored: HashMap<usize, usize> = HashMap::new();
+    let mut events = Parser::new_from_str(text);
+    loop {
+        // A syntax error is the loader's to report: it reads the same events.
+        let Ok((event, _)) = events.next_token() else {
+            return Ok(());
+        };
+        let levels = match event {
+            Event::StreamEnd => return Ok(()),
+            Event::SequenceStart(anchor, _) | Event::MappingStart(anchor, _) => {
+                open.push((anchor, 0));
+                0
+            }
+            Event::SequenceEnd | Event::MappingEnd => {
+                let (anchor, tallest) = open.pop().unwrap_or_default();
+                if anchor > 0 {
+                    anchored.insert(anchor, 1 + tallest);
+                }
+                1 + tallest
+            }
+            Event::Alias(anchor) => anchored.get(&anchor).copied().unwrap_or(0),
+            _ => 0,
+        };
+        if open.len() + levels > MAX_DOCUMENT_DEPTH {
+            return Err(too_deep());
+        }
+        if let Some((_, tallest)) = open.last_mut() {
+            *tallest = (*tallest).max(levels);
+        }
+    }
+}
+
+fn too_deep() -> AdapterError {
+    AdapterError::new(format!("yaml: {}", document_too_deep()))
 }
 
 /// Read a YAML file, using its path as the origin description.
@@ -63,7 +116,7 @@ pub fn from_value(doc: &Yaml, origin: Option<&str>) -> Result<Config, AdapterErr
             describe(doc)
         )));
     };
-    let value = convert(doc, "")?;
+    let value = convert(doc, "", 1)?;
     Ok(config_from_object(value, origin))
 }
 
@@ -76,7 +129,12 @@ fn describe(v: &Yaml) -> &'static str {
     }
 }
 
-fn convert(v: &Yaml, at: &str) -> Result<HoconValue, AdapterError> {
+/// `level` is how deep `v` nests if it is a collection, the root being 1. A
+/// tree the caller decoded has not been through [`check_depth`].
+fn convert(v: &Yaml, at: &str, level: usize) -> Result<HoconValue, AdapterError> {
+    if level > MAX_DOCUMENT_DEPTH && matches!(v, Yaml::Hash(_) | Yaml::Array(_)) {
+        return Err(too_deep());
+    }
     match v {
         Yaml::Hash(h) => {
             let mut out: IndexMap<String, HoconValue> = IndexMap::new();
@@ -90,7 +148,7 @@ fn convert(v: &Yaml, at: &str) -> Result<HoconValue, AdapterError> {
             let mut seen: IndexMap<String, &Yaml> = IndexMap::new();
             for (k, e) in h {
                 if matches!(k, Yaml::String(s) if s == "<<") {
-                    collect_merge(e, at, &mut merged)?;
+                    collect_merge(e, at, level, &mut merged)?;
                     continue;
                 }
                 let ks = key_string(k, at)?;
@@ -108,7 +166,7 @@ fn convert(v: &Yaml, at: &str) -> Result<HoconValue, AdapterError> {
                 } else {
                     format!("{at}.{ks}")
                 };
-                out.insert(ks, convert(e, &path)?);
+                out.insert(ks, convert(e, &path, level + 1)?);
             }
             for (k, e) in merged {
                 out.entry(k).or_insert(e);
@@ -118,7 +176,7 @@ fn convert(v: &Yaml, at: &str) -> Result<HoconValue, AdapterError> {
         Yaml::Array(items) => {
             let mut out = Vec::with_capacity(items.len());
             for (i, e) in items.iter().enumerate() {
-                out.push(convert(e, &format!("{at}[{i}]"))?);
+                out.push(convert(e, &format!("{at}[{i}]"), level + 1)?);
             }
             Ok(HoconValue::Array(out))
         }
@@ -153,14 +211,17 @@ fn convert(v: &Yaml, at: &str) -> Result<HoconValue, AdapterError> {
     }
 }
 
+/// Adds what the merge key's value `e` holds to the mapping it is in, which is
+/// at `level`.
 fn collect_merge(
     e: &Yaml,
     at: &str,
+    level: usize,
     into: &mut IndexMap<String, HoconValue>,
 ) -> Result<(), AdapterError> {
     match e {
         Yaml::Hash(_) => {
-            if let HoconValue::Object(fields) = convert(e, at)? {
+            if let HoconValue::Object(fields) = convert(e, at, level)? {
                 for (k, v) in fields {
                     into.entry(k).or_insert(v);
                 }
@@ -170,7 +231,7 @@ fn collect_merge(
         // A sequence of mappings merges left to right, earlier winning.
         Yaml::Array(items) => {
             for item in items {
-                collect_merge(item, at, into)?;
+                collect_merge(item, at, level, into)?;
             }
             Ok(())
         }
