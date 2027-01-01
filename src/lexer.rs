@@ -665,6 +665,10 @@ fn parse_subst_body(
     let mut cur_line = 0usize;
     let mut cur_col = 0usize;
 
+    // Whitespace not yet known to belong to the path. What follows the `${` and
+    // what precedes the `}` or a `[]` suffix does not; any other, next to a dot
+    // too, is part of the path element it touches, as in a key (E13,
+    // resolution-model §1.3, xx.hocon#199).
     let mut pending_ws = String::new();
     let mut segments: Vec<Segment> = Vec::new();
     // Track last-seen DOT position for trailing-dot error reporting.
@@ -695,7 +699,7 @@ fn parse_subst_body(
                 // QUOTED token
                 let q_line = start_line; // all on same conceptual line (no literal newlines allowed)
                 let q_col = *col;
-                if cur_started {
+                if cur_started || last_dot.is_some() {
                     cur_text.push_str(&pending_ws);
                 }
                 pending_ws.clear();
@@ -704,8 +708,9 @@ fn parse_subst_body(
                 let decoded = read_quoted_body(chars, pos, col, q_line, q_col)?;
                 cur_text.push_str(&decoded);
                 if !cur_started {
-                    cur_line = q_line;
-                    cur_col = q_col;
+                    if last_dot.is_none() {
+                        (cur_line, cur_col) = (q_line, q_col);
+                    }
                     cur_started = true;
                 }
             }
@@ -721,7 +726,9 @@ fn parse_subst_body(
                 // either (consistent with the value-position rule and
                 // rs.hocon's unquoted-only token model — see
                 // docs/spec-compliance.md §S8.6).
-                if ch == '-' && !cur_started {
+                // Whitespace after a dot starts the segment, so a `-` behind it
+                // does not.
+                if ch == '-' && !cur_started && (last_dot.is_none() || pending_ws.is_empty()) {
                     let next = chars.get(*pos + 1).copied().unwrap_or('\0');
                     if !next.is_ascii_digit() {
                         let after = if next == '\0' {
@@ -741,13 +748,14 @@ fn parse_subst_body(
                 }
                 // UNQUOTED token: read a run of unquoted chars
                 let uq_col = *col;
-                if cur_started {
+                if cur_started || last_dot.is_some() {
                     cur_text.push_str(&pending_ws);
                 }
                 pending_ws.clear();
                 if !cur_started {
-                    cur_line = start_line;
-                    cur_col = uq_col;
+                    if last_dot.is_none() {
+                        (cur_line, cur_col) = (start_line, uq_col);
+                    }
                     cur_started = true;
                 }
                 while *pos < chars.len() && is_unquoted_subst_char(chars[*pos]) {
@@ -768,22 +776,24 @@ fn parse_subst_body(
             '.' => {
                 // DOT: flush current segment (or error if not started)
                 let dot_col = *col;
-                pending_ws.clear();
-                if !cur_started {
+                // Only whitespace between two dots is an element of its own.
+                if !cur_started && (last_dot.is_none() || pending_ws.is_empty()) {
                     return Err(ParseError {
                         message: "empty segment in path".into(),
                         line: start_line,
                         col: dot_col,
                     });
                 }
+                cur_text.push_str(&pending_ws);
+                pending_ws.clear();
                 segments.push(Segment {
                     text: std::mem::take(&mut cur_text),
                     line: cur_line,
                     col: cur_col,
                 });
                 cur_started = false;
-                cur_line = 0;
-                cur_col = 0;
+                // The next element starts right after the dot, whitespace included.
+                (cur_line, cur_col) = (start_line, dot_col + 1);
                 last_dot = Some((start_line, dot_col));
                 *pos += 1;
                 *col += 1;
@@ -1103,6 +1113,23 @@ mod tests {
         assert_eq!(t.kind, TokenKind::Substitution);
         assert_eq!(t.value, "foo");
         assert!(t.subst.as_ref().unwrap().optional);
+    }
+
+    #[test]
+    fn whitespace_after_a_dot_is_part_of_the_element_which_starts_there() {
+        for (input, want) in [
+            ("${a. b}", vec![("a", 3), (" b", 5)]),
+            ("${a . \"b\"}", vec![("a ", 3), (" b", 6)]),
+            ("${ a.  .b}", vec![("a", 4), ("  ", 6), ("b", 9)]),
+        ] {
+            let payload = first(input).subst.unwrap();
+            let got: Vec<_> = payload
+                .segments
+                .iter()
+                .map(|s| (s.text.as_str(), s.col))
+                .collect();
+            assert_eq!(got, want, "{input}");
+        }
     }
 
     #[test]
