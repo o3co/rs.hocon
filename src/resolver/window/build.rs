@@ -70,6 +70,7 @@ impl<'a> Builder<'a> {
                         optional: true,
                         prefix_len: 0,
                         list_suffix: false,
+                        undefined: false,
                         line: at.0,
                         col: at.1,
                     }),
@@ -189,6 +190,7 @@ impl<'a> Builder<'a> {
                 optional,
                 prefix_len: 0,
                 list_suffix,
+                undefined: false,
                 line: pos.line,
                 col: pos.col,
             }),
@@ -256,7 +258,7 @@ impl<'a> Builder<'a> {
 /// §1.3 at parse time (§1.4): join left to right; a substitution, or an object
 /// that cannot be converted to a list yet (`index_key_undecided`), stays a
 /// piece of its own.
-fn consolidate(pieces: Vec<DVal>, at: (usize, usize)) -> Result<Vec<DVal>, Error> {
+pub(super) fn consolidate(pieces: Vec<DVal>, at: (usize, usize)) -> Result<Vec<DVal>, Error> {
     let mut out: Vec<DVal> = Vec::with_capacity(pieces.len());
     for p in pieces {
         let flat = match p {

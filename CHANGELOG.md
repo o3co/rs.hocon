@@ -20,6 +20,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `a . b = 1` sets. It used to be dropped, so the reference read `a.b`. What
   follows the `${` and precedes the `}` is still dropped. **Workaround**: write
   `${a.b}`.
+- **BREAKING: `resolve_with` looks substitutions up in the source only
+  ([xx.hocon#202](https://github.com/o3co/xx.hocon/issues/202)),** as
+  Lightbend does. It used to look in the receiver first: with the receiver
+  `x = ${a}`, `a = 1`, a source `a = 2` gave `x = 1`, and a source without `a`
+  too. Now `x` is 2, and without `a` in the source it is a `HoconError::Resolve`
+  (for `${?a}`, `x` is left out).
+  - A key that the source also has takes nothing from it: with the receiver
+    `a += 1`, `a = [7]` in the source is read (`[7, 1]`), but with `a = ${?m}`
+    and no `m`, `a` is left out.
+  - A look-back still reads the receiver's own earlier value: `a = [1]`,
+    `a += 2` is `[1, 2]` whatever the source holds.
+  - After a partial `resolve_with` (`with_allow_unresolved(true)`) the values
+    found are in place, and optional substitutions not found are left out. The
+    result no longer remembers the source: a later fallback cannot read the
+    source's other values
+    ([#255](https://github.com/o3co/rs.hocon/issues/255)).
+
+  **Workaround**: to look up in the receiver too, pass both as the source:
+  `cfg.resolve_with(&cfg.with_fallback(&source).resolve(opts)?, opts)`.
 - **BREAKING: an include that is not closed, or that is followed by
   something else on its line, is a `HoconError::Parse`
   ([xx.hocon#129](https://github.com/o3co/xx.hocon/issues/129)).** Most of
@@ -132,13 +151,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still missing, as Lightbend's `ConfigException.Null`. `get` and `has`
   are unchanged.
 
-  **`resolve_with`** still keeps only the receiver's keys. Where the
-  receiver's last assignment of a key is a substitution, the key now keeps
-  its whole resolved value, the source's fields included (`a = {x = 1}`,
-  `a = ${?u}` with a source `a = {y = 2}` gives `a = {x: 1, y: 2}`, was
-  `{x: 1}`), as in py.hocon and ts.hocon; the resolution model leaves this
-  open (§8.4).
-
   **A sub-config taken out with `get_config` before resolving** keeps its
   concatenations and every assignment of its keys, so it can be resolved
   after `with_fallback`: from `p { x = ${u} suffix }`, `p` with a fallback
@@ -217,10 +229,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `x = ${?p} ${?q}` resolved first and both undefined, `a = [1]${x}` merged
     over it is `[1]`; it was a type error.
   - **`resolve_with`** keeps both for the receiver's values, and a source's
-    object does not pass on that it ignores fallbacks. A substitution now
-    also finds a key that only the source has, below a receiver's object that
-    replaced a non-object value: `a = null`, `a = {x = 1}`, `b = ${a.z}` with
-    a source `a.z = 2` gives `b = 2`; it was an unresolved substitution.
+    object does not pass on that it ignores fallbacks.
 - **BREAKING: a dotted key counts towards the 128-level nesting limit
   ([#205](https://github.com/o3co/rs.hocon/issues/205)).** `a.b.c = 1` nests
   as deep as `a { b { c = 1 } }`, but was not counted, so a key of a few

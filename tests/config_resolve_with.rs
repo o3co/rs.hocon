@@ -77,12 +77,10 @@ fn nested_keys_do_not_leak_from_source() {
     assert!(!out.has("y"));
 }
 
-/// The result has the keys written in the receiver's last assignment when it
-/// is an object, also over a substitution (rs#233 review); a substitution on
-/// top keeps everything it brings in. Unspecified in the resolution model
-/// (§8.4); this is what py.hocon and ts.hocon do.
+/// A source's value at a key of the receiver is not merged into the
+/// receiver's; the values its substitutions bring in are.
 #[test]
-fn an_object_over_a_substitution_keeps_its_own_keys() {
+fn an_object_over_a_substitution_has_no_keys_of_the_source() {
     let resolve = |receiver: &str, source: &str| {
         let deferred = ParseOptions::defaults().with_resolve_substitutions(false);
         hocon::parse_string_with_options(receiver, deferred)
@@ -104,8 +102,7 @@ fn an_object_over_a_substitution_keeps_its_own_keys() {
     assert_eq!(out.get_config("a").unwrap().keys(), ["x", "z"]);
 }
 
-/// What `resolve_with` leaves out stays out when more is resolved later, and
-/// is not read through a value kept unresolved.
+/// What `resolve_with` leaves out stays out when more is resolved later.
 #[test]
 fn source_keys_stay_out_of_a_partly_resolved_result() {
     let deferred = |s: &str| {
@@ -136,5 +133,7 @@ fn source_keys_stay_out_of_a_partly_resolved_result() {
         .resolve_with(&hocon::parse("v = { y = [2] }").unwrap(), partly())
         .unwrap();
     assert_eq!(out.get_i64("a.x").unwrap(), 1);
-    assert!(out.get_list("a.y").is_err());
+    // What `${v}` was replaced by is read through the value kept unresolved.
+    assert_eq!(out.get_list("a.y").unwrap().len(), 1);
+    assert!(!out.has("v"));
 }

@@ -1199,6 +1199,7 @@ impl Substituted {
                 optional: s.optional,
                 prefix_len: s.prefix_len,
                 list_suffix: false,
+                undefined: false,
                 line: s.line,
                 col: s.col,
                 root: Some(root),

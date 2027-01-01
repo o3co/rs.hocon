@@ -25,6 +25,7 @@ use std::rc::Rc;
 use crate::depth::MAX_VALUE_DEPTH;
 use crate::value::ScalarValue;
 
+use super::env::{self, EnvValue};
 use super::error::Error;
 use super::key::path_key;
 use super::limits::Limits;
@@ -121,7 +122,7 @@ pub(crate) struct Resolver {
 }
 
 impl Resolver {
-    /// `values` is §10.3's V: the values of the documents resolved together.
+    /// `values` is §10.3's V: the values of the document.
     pub(crate) fn new(root: Rc<Obj>, values: u64, opts: Options) -> Rc<Resolver> {
         Rc::new(Resolver {
             root,
@@ -933,6 +934,9 @@ impl Resolver {
         restrict: &Option<Rest>,
         mark: &Cell<usize>,
     ) -> R<Res> {
+        if s.undefined {
+            return self.undefined(s);
+        }
         // §7.2 steps 1–2: the full path, then (only if not found) the path
         // as written in an included file. When both reach an EMPTY, the
         // full path's is the one §6.3 uses. What find resolves are values of
@@ -1008,32 +1012,11 @@ impl Resolver {
         if !self.opts.use_env {
             return None;
         }
-        let mut names = vec![s.path.join(".")];
-        if s.prefix_len > 0 {
-            names.push(s.path[s.prefix_len..].join("."));
+        let string = |s| Val::scalar(ScalarValue::string(s), true);
+        match env::lookup(&self.opts.env, &s.path, s.prefix_len, s.list_suffix)? {
+            EnvValue::String(s) => Some(string(s)),
+            EnvValue::List(items) => Some(Val::lst(items.into_iter().map(string).collect(), true)),
         }
-        let env = &self.opts.env;
-        if s.list_suffix {
-            // S13c: NAME_0, NAME_1, … as a list; the first name whose _0 is
-            // set wins entirely.
-            for base in &names {
-                if !env.contains_key(&format!("{base}_0")) {
-                    continue;
-                }
-                let mut items = Vec::new();
-                let mut i = 0;
-                while let Some(v) = env.get(&format!("{base}_{i}")) {
-                    items.push(Val::scalar(ScalarValue::string(v.clone()), true));
-                    i += 1;
-                }
-                return Some(Val::lst(items, true));
-            }
-            return None;
-        }
-        names
-            .iter()
-            .find_map(|n| env.get(n))
-            .map(|v| Val::scalar(ScalarValue::string(v.clone()), true))
     }
 
     /// §7.2 step 4: nothing found anywhere.

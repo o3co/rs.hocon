@@ -355,6 +355,10 @@ without merging its keys into the result:
 let resolved = cfg.resolve_with(&source_config, ResolveOptions::defaults())?;
 ```
 
+Each `${...}` in `cfg` is replaced by the value `source_config` has at that path (or
+else the environment's). `cfg`'s own value there is not read, as in Lightbend; to look
+there too, pass `cfg.with_fallback(&source_config).resolve(...)?` as the source.
+
 ### Serde Deserialization
 
 Requires the `serde` feature.

@@ -15,8 +15,6 @@
 
 use indexmap::IndexMap;
 
-use super::doc::{DObj, DVal};
-
 /// The marks of one value and of the fields inside it.
 #[doc(hidden)]
 #[derive(Debug, Clone, Default)]
@@ -72,35 +70,5 @@ impl Marks {
     pub(crate) fn field(&self, k: &str) -> &Marks {
         let m = self.0.as_ref().and_then(|n| n.fields.get(k));
         m.unwrap_or(&NONE)
-    }
-
-    /// The marks of a `resolve_with` result, of which `receiver` is the
-    /// document. The source's values lay below the receiver's while it
-    /// resolved, so whether an object ignores fallbacks is read from the
-    /// receiver alone: as written, or as resolved where the receiver's own
-    /// bottom value kept the source out.
-    pub(super) fn of_receiver(&self, receiver: &DObj) -> Marks {
-        let mut out = Marks::object(receiver.flag);
-        for (k, s) in &receiver.fields {
-            let m = self.field(k);
-            out.set_field(
-                k,
-                match s.stack.as_slice() {
-                    [DVal::Obj(o)] => m.of_receiver(o),
-                    _ if s.ignores_fallbacks() => m.clone(),
-                    _ => m.only_whitespace(),
-                },
-            );
-        }
-        out
-    }
-
-    /// These marks without any object that ignores fallbacks.
-    fn only_whitespace(&self) -> Marks {
-        let mut out = Marks::scalar(self.unquoted_whitespace());
-        for (k, m) in self.0.iter().flat_map(|n| &n.fields) {
-            out.set_field(k, m.only_whitespace());
-        }
-        out
     }
 }
