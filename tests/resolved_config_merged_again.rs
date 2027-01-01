@@ -211,3 +211,41 @@ fn a_source_value_does_not_leak_into_an_object_that_ignores_fallbacks() {
         .unwrap();
     is(&c, r#"{"a":{}}"#);
 }
+
+#[test]
+fn a_partial_resolve_with_still_knows_the_receivers_objects() {
+    let partial = opts().with_allow_unresolved(true);
+    let (fb, missing) = (fused("a.helper = 0"), fused("missing = 5"));
+    // `a` is an object over the source's value, also while it is unresolved.
+    for (src, a) in [
+        ("a.x = 1\nq = ${missing}", r#"{"helper":0,"x":1}"#),
+        ("a.x = ${missing}\nq = ${missing}", r#"{"helper":0,"x":5}"#),
+        // The receiver's own object ignores fallbacks.
+        ("a = null\na = {x = 1}\nq = ${missing}", r#"{"x":1}"#),
+    ] {
+        let c = deferred(src).resolve_with(&fused("a = 0"), partial.clone());
+        let c = c.unwrap();
+        for c in [c.clone(), c.resolve(partial.clone()).unwrap()] {
+            let done = c.resolve_with(&missing, opts()).unwrap();
+            is(&done.with_fallback(&fb), &format!(r#"{{"a":{a},"q":5}}"#));
+            let done = c.with_fallback(&missing).resolve(opts()).unwrap();
+            is(
+                &done.with_fallback(&fb),
+                &format!(r#"{{"a":{a},"missing":5,"q":5}}"#),
+            );
+        }
+    }
+    let c = deferred("a.x = 1\nq = ${missing}")
+        .resolve_with(&fused("a = 0"), partial.clone())
+        .unwrap();
+    for c in [
+        c.resolve(partial.clone()).unwrap(),
+        c.with_fallback(&fused("z = 1")),
+    ] {
+        let a = c.get_config("a").unwrap();
+        is(
+            &a.with_fallback(&fused("helper = 0")),
+            r#"{"helper":0,"x":1}"#,
+        );
+    }
+}

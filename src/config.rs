@@ -34,6 +34,10 @@ pub struct Config {
     /// receiver defines. `tree` holds the source's as well, for the
     /// substitutions still to come; a later resolve leaves them out again.
     pub(crate) receiver_keys: Option<crate::resolver::KeyShape>,
+    /// As long as `tree` holds a source's values (see `receiver_keys`): the
+    /// same document without them. Which objects ignore fallbacks is read from
+    /// it, since a source's value never makes one do so.
+    pub(crate) receiver: Option<crate::resolver::Tree>,
     /// What `root`'s values cannot show but a later merge needs (an object
     /// that ignores fallbacks, unquoted whitespace).
     pub(crate) marks: Marks,
@@ -66,6 +70,7 @@ impl Config {
             origin_description: None,
             tree: None,
             receiver_keys: None,
+            receiver: None,
             marks: Marks::default(),
         }
     }
@@ -82,6 +87,7 @@ impl Config {
             origin_description,
             tree: None,
             receiver_keys: None,
+            receiver: None,
             marks: Marks::default(),
         }
     }
@@ -114,6 +120,7 @@ impl Config {
             origin_description,
             tree: Some(tree),
             receiver_keys: None,
+            receiver: None,
             marks,
         }
     }
@@ -178,6 +185,7 @@ impl Config {
                 origin_description: self.origin_description.clone(),
                 tree: self.tree.clone(),
                 receiver_keys: self.receiver_keys.clone(),
+                receiver: self.receiver.clone(),
                 marks: self.marks.clone(),
             });
         }
@@ -185,6 +193,10 @@ impl Config {
         let tree = self.tree_or_values();
         let crate::resolver::Resolved { mut fields, marks } =
             crate::resolver::resolve_tree(&tree, &self.internal_opts(&opts))?;
+        let marks = match &self.receiver {
+            Some(r) => crate::resolver::marks_of_receiver(&marks, r),
+            None => marks,
+        };
         if let Some(keys) = &self.receiver_keys {
             keep_receiver_keys(&mut fields, keys);
         }
@@ -201,6 +213,11 @@ impl Config {
                 None
             } else {
                 self.receiver_keys.clone()
+            },
+            receiver: if resolved {
+                None
+            } else {
+                self.receiver.clone()
             },
             marks,
         })
@@ -243,6 +260,7 @@ impl Config {
                 origin_description: self.origin_description.clone(),
                 tree: self.tree.clone(),
                 receiver_keys: self.receiver_keys.clone(),
+                receiver: self.receiver.clone(),
                 marks: self.marks.clone(),
             });
         }
@@ -254,6 +272,8 @@ impl Config {
                 &source.tree_or_values(),
                 &self.internal_opts(&opts),
             )?;
+        let without_source = self.receiver.as_ref().unwrap_or(&receiver);
+        let marks = crate::resolver::marks_of_receiver(&marks, without_source);
         // Recursive filter using receiver's pre-merge shape.
         let keys = match &self.receiver_keys {
             Some(keys) => keys.clone(),
@@ -268,6 +288,11 @@ impl Config {
             origin_description: self.origin_description.clone(),
             tree: if resolved { None } else { Some(merged) },
             receiver_keys: if resolved { None } else { Some(keys) },
+            receiver: if resolved {
+                None
+            } else {
+                Some(without_source.clone())
+            },
             marks,
         })
     }
@@ -632,13 +657,22 @@ impl Config {
     /// fallback's value. Result is resolved iff the merged tree contains no
     /// placeholders.
     pub fn with_fallback(&self, fallback: &Config) -> Config {
-        let merged =
-            crate::resolver::with_fallback_tree(&self.tree_or_values(), &fallback.tree_or_values());
-        Config::new_from_tree(
-            merged,
+        use crate::resolver::{marks_of_receiver, with_fallback_tree};
+        let (tree, below) = (self.tree_or_values(), fallback.tree_or_values());
+        let mut merged = Config::new_from_tree(
+            with_fallback_tree(&tree, &below),
             self.parse_base_dir.clone(),
             self.origin_description.clone(),
-        )
+        );
+        if self.receiver.is_some() || fallback.receiver.is_some() {
+            let receiver = with_fallback_tree(
+                self.receiver.as_ref().unwrap_or(&tree),
+                fallback.receiver.as_ref().unwrap_or(&below),
+            );
+            merged.marks = marks_of_receiver(&merged.marks, &receiver);
+            merged.receiver = Some(receiver);
+        }
+        merged
     }
 }
 

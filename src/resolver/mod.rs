@@ -64,7 +64,8 @@ pub fn resolve_tree(tree: &Tree, opts: &InternalResolveOptions) -> Result<Resolv
 }
 
 /// `resolve_with`: `receiver` on top of `source`, resolved together. Returns
-/// the merged tree too.
+/// the merged tree too. The marks are the merged tree's: see
+/// [`marks_of_receiver`].
 pub(crate) fn resolve_trees_with(
     receiver: &Tree,
     source: &Tree,
@@ -72,8 +73,13 @@ pub(crate) fn resolve_trees_with(
 ) -> Result<(Resolved, Tree), HoconError> {
     let merged = Tree(window::over_source(&receiver.0, &source.0));
     let (fields, marks) = window::resolve(&merged.0, &[&receiver.0, &source.0], opts)?;
-    let marks = window::marks_of_receiver(&marks, &receiver.0);
     Ok((Resolved { fields, marks }, merged))
+}
+
+/// The marks of a result whose tree also held a `resolve_with` source's
+/// values: `receiver` is that tree without them.
+pub(crate) fn marks_of_receiver(marks: &Marks, receiver: &Tree) -> Marks {
+    window::marks_of_receiver(marks, &receiver.0)
 }
 
 /// Whether the tree, as the getters see it before resolving, holds a value
