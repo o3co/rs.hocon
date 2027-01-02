@@ -197,4 +197,34 @@ mod yaml {
             .to_string();
         assert!(err.contains("nests deeper than 128"), "{err}");
     }
+
+    #[test]
+    fn merge_keys_count_as_the_source_nests() {
+        fn merge(v: Yaml) -> Yaml {
+            let mut map = yaml_rust2::yaml::Hash::new();
+            map.insert(Yaml::String("<<".into()), v);
+            Yaml::Hash(map)
+        }
+        let empty = || Yaml::Hash(yaml_rust2::yaml::Hash::new());
+        let maps = |levels: usize| (1..levels).fold(empty(), |v, _| merge(v));
+        // A root mapping whose merge key holds lists in lists.
+        let lists = |levels: usize| merge((2..levels).fold(empty(), |v, _| Yaml::Array(vec![v])));
+        for tree in [maps(LIMIT), lists(LIMIT)] {
+            yaml::from_value(&tree, None).unwrap();
+        }
+        for tree in [maps(LIMIT + 1), lists(LIMIT + 1)] {
+            let err = yaml::from_value(&tree, None).unwrap_err().to_string();
+            assert!(err.contains("nests deeper than 128"), "{err}");
+        }
+        // The text reader counts the same levels.
+        let text = |levels: usize| {
+            format!(
+                "{}{{}}{}",
+                "{<<: ".repeat(levels - 1),
+                "}".repeat(levels - 1)
+            )
+        };
+        assert!(yaml::parse(&text(LIMIT), None).is_ok());
+        assert_too_deep(&text(LIMIT + 1));
+    }
 }

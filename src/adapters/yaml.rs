@@ -148,7 +148,7 @@ fn convert(v: &Yaml, at: &str, level: usize) -> Result<HoconValue, AdapterError>
             let mut seen: IndexMap<String, &Yaml> = IndexMap::new();
             for (k, e) in h {
                 if matches!(k, Yaml::String(s) if s == "<<") {
-                    collect_merge(e, at, level, &mut merged)?;
+                    collect_merge(e, at, level + 1, &mut merged)?;
                     continue;
                 }
                 let ks = key_string(k, at)?;
@@ -211,14 +211,18 @@ fn convert(v: &Yaml, at: &str, level: usize) -> Result<HoconValue, AdapterError>
     }
 }
 
-/// Adds what the merge key's value `e` holds to the mapping it is in, which is
-/// at `level`.
+/// Adds what the merge key's value `e` holds to the mapping it is in. `level` is
+/// that of `e` in the source tree, as in [`convert`]: what it adds nests less
+/// deep, but reading it recurses once per level of the source.
 fn collect_merge(
     e: &Yaml,
     at: &str,
     level: usize,
     into: &mut IndexMap<String, HoconValue>,
 ) -> Result<(), AdapterError> {
+    if level > MAX_DOCUMENT_DEPTH && matches!(e, Yaml::Array(_)) {
+        return Err(too_deep());
+    }
     match e {
         Yaml::Hash(_) => {
             if let HoconValue::Object(fields) = convert(e, at, level)? {
@@ -231,7 +235,7 @@ fn collect_merge(
         // A sequence of mappings merges left to right, earlier winning.
         Yaml::Array(items) => {
             for item in items {
-                collect_merge(item, at, level, into)?;
+                collect_merge(item, at, level + 1, into)?;
             }
             Ok(())
         }
