@@ -22,6 +22,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `AdapterError`. It had no limit, and deep text aborted the process. An alias
   counts as deep as the node it stands for. `from_value` holds a tree you
   decoded yourself to the same limit. Flatten such a document before loading it.
+- **`get_config` on a config that is not resolved returned one that said it
+  was** ([#256](https://github.com/o3co/rs.hocon/issues/256)). With
+  `s { a = ${missing} }` parsed without resolving, `get_config("s")` gave a
+  config whose `is_resolved()` was `true` and whose `resolve` returned `Ok`
+  without resolving anything. `is_resolved()` is now `false`, `resolve` looks
+  the substitutions up (here an error), and passing such a config as the
+  source of `resolve_with` is the `NotResolved` error it is for any other
+  unresolved source. A sub-object without substitutions is unchanged.
 
 ## [1.15.0] - 2027-01-01
 
