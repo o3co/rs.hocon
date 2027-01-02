@@ -39,6 +39,13 @@ pub(crate) enum Error {
         key: String,
         at: (usize, usize),
     },
+    /// The value is too large (§10.4); `detail` names the limit, `key` the
+    /// field it was passed at, empty for the whole result.
+    TooLarge {
+        detail: String,
+        key: String,
+        at: (usize, usize),
+    },
     /// `+=` inside a list value (§2.3).
     AppendInList { at: (usize, usize) },
     /// An include with substitutions inside a list value (§2.3).
@@ -101,6 +108,14 @@ impl Error {
                 kind: ResolveErrorKind::ResolutionLimit,
                 // The start is pinned by §10.3.
                 message: format!("resolution limit exceeded after a cycle break: {detail}"),
+                path: key,
+                line: at.0,
+                col: at.1,
+            }),
+            Error::TooLarge { detail, key, at } => HoconError::Resolve(ResolveError {
+                kind: ResolveErrorKind::ResolutionLimit,
+                // The start is pinned by §10.4.
+                message: format!("resolved value too large: {detail}"),
                 path: key,
                 line: at.0,
                 col: at.1,

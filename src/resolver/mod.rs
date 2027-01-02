@@ -73,7 +73,8 @@ pub(crate) fn resolve_tree_with(
 ) -> Result<(Resolved, Option<Tree>), HoconError> {
     let replaced = |m| window::replace(&receiver.0, source.0.clone(), m, opts);
     let document = replaced(window::For::Resolving)?;
-    let resolved: Resolved = window::resolve(&document, opts)?.into();
+    let resolved: Resolved =
+        window::resolve_replaced(&document, &receiver.0, &source.0, opts)?.into();
     let rest = if contains_placeholders_in_hocon_map(&resolved.fields) {
         Some(Tree(replaced(window::For::Keeping)?))
     } else {

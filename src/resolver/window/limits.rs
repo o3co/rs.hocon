@@ -1,5 +1,6 @@
-//! The limits after a cycle break (xx.hocon `docs/resolution-model.md`
-//! §10.3, [o3co] §11 J6, E24).
+//! What one resolve may build (xx.hocon `docs/resolution-model.md`): the
+//! limits after a cycle break (§10.3, [o3co] §11 J6, E24) and the size of a
+//! value (§10.4, [o3co] §11 J11, E25).
 //!
 //! A **cycle break**, a re-entry caught by an optional substitution's frame
 //! (§6.3, E23 rule 1) other than a self re-entry, arms the limits. They stay
@@ -10,54 +11,95 @@
 //! the resolve fails with [`Error::Limit`], which no optional substitution
 //! catches.
 //!
+//! The **size of a value** is limited with or without a cycle break.
+//! Substitutions may add at most [`SIZE_ALLOWANCE`] weight units to what the
+//! document itself weighs. That is checked on the result, whose shared parts
+//! are written out once per place, and, with V² / 8 more, on the sum of what
+//! concatenations and kept merge stacks build on the way. Past either the
+//! resolve fails with [`Error::TooLarge`].
+//!
 //! The resolver tells [`Limits`] where it is (a frame starts or finishes, a
-//! break is caught, pieces are joined, a lookup finishes with a value);
-//! everything about counting and weighing is here.
+//! break is caught, pieces are joined or kept, a lookup finishes with a value,
+//! the result is there); everything about counting and weighing is here.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use super::doc::{DObj, DVal};
 use super::error::Error;
 use super::key::path_key;
-use super::objects::is_whitespace_string;
-use super::values::{Concat, Subst, Val};
+use super::objects::{is_whitespace_string, Obj};
+use super::values::{Concat, Path, Subst, Val};
 
 /// L: lookups started while armed, per resolve.
 pub(crate) const LOOKUP_LIMIT: u64 = 100_000;
 /// B = `WEIGHT_PER_VALUE` × V weight units built while armed, per resolve (no
 /// cap).
 pub(crate) const WEIGHT_PER_VALUE: u64 = 10_000;
+/// W: weight units substitutions may add to the document's own size (§10.4).
+pub(crate) const SIZE_ALLOWANCE: u64 = 5_000_000;
 
-/// V: the values of a document as §1.4 and §2 build it. A scalar, a
-/// substitution, a list and an object count 1 each; a list adds its items, an
-/// object every entry of every key's stack (keys count nothing); a
-/// concatenation counts only its pieces.
-pub(crate) fn document_values(root: &DObj) -> u64 {
-    fn entries(o: &DObj) -> impl Iterator<Item = &DVal> {
-        o.fields.values().flat_map(|s| &s.stack)
-    }
-    let mut n = 1;
-    let mut todo: Vec<&DVal> = entries(root).collect();
-    while let Some(v) = todo.pop() {
-        match v {
-            DVal::Concat(c) => {
-                todo.extend(&c.pieces);
-                continue;
+/// What the caller wrote, counted before it is resolved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Written {
+    /// V: the values of a document as §1.4 and §2 build it. A scalar, a
+    /// substitution, a list and an object count 1 each; a list adds its items,
+    /// an object every entry of every key's stack (keys count nothing); a
+    /// concatenation counts only its pieces.
+    pub values: u64,
+    /// D: the same count, each value with its own weight and each key with its
+    /// text (§10.4).
+    pub size: u64,
+}
+
+impl Written {
+    pub(crate) fn count(root: &DObj) -> Written {
+        fn object<'a>(o: &'a DObj, w: &mut Written, todo: &mut Vec<&'a DVal>) {
+            for (k, slot) in &o.fields {
+                w.size += text_weight(k);
+                todo.extend(&slot.stack);
             }
-            DVal::List(items) => todo.extend(items),
-            DVal::Obj(o) => todo.extend(entries(o)),
-            DVal::Scalar { .. } | DVal::Subst(_) => {}
         }
-        n += 1;
+        let mut w = Written { values: 1, size: 1 };
+        let mut todo = Vec::new();
+        object(root, &mut w, &mut todo);
+        while let Some(v) = todo.pop() {
+            match v {
+                DVal::Concat(c) => {
+                    todo.extend(&c.pieces);
+                    continue;
+                }
+                DVal::List(items) => todo.extend(items),
+                DVal::Obj(o) => object(o, &mut w, &mut todo),
+                DVal::Scalar { value, .. } => w.size += text_weight(&value.raw),
+                DVal::Subst(_) => {}
+            }
+            w.values += 1;
+            w.size += 1;
+        }
+        w
     }
-    n
+
+    /// For `resolve_with`: the receiver and the source, both written by the
+    /// caller.
+    pub(crate) fn and(self, other: Written) -> Written {
+        Written {
+            values: self.values + other.values,
+            size: self.size + other.size,
+        }
+    }
+}
+
+/// 1 per 16 UTF-8 bytes.
+fn text_weight(text: &str) -> u64 {
+    (text.len() / 16) as u64
 }
 
 /// 1, plus 1 per 16 UTF-8 bytes of a scalar's text (a number, a boolean or
 /// null as written in the source). A list or an object weighs 1; keys nothing.
 fn own_weight(v: &Val) -> u64 {
     match v {
-        Val::Scalar(s) => 1 + (s.value.raw.len() / 16) as u64,
+        Val::Scalar(s) => 1 + text_weight(&s.value.raw),
         _ => 1,
     }
 }
@@ -87,9 +129,10 @@ fn join_weight(pieces: &[Val]) -> u64 {
 /// (an object every entry of every field), a part met in several places once
 /// per place; a value kept unresolved (§8.2) 1 and each piece or entry it
 /// keeps; a §5.5 result met directly what its base weighs. A weight is not
-/// counted past `cap`.
+/// counted past `cap`. With `keys`, each key adds its text: the size of §10.4.
 pub(crate) struct Weigher {
     cap: u64,
+    keys: bool,
     /// By instance, each held so that its address stays its own.
     known: HashMap<usize, (u64, Val)>,
 }
@@ -105,7 +148,23 @@ impl Weigher {
     pub(crate) fn new(cap: u64) -> Weigher {
         Weigher {
             cap,
+            keys: false,
             known: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn of_size(cap: u64) -> Weigher {
+        Weigher {
+            keys: true,
+            ..Weigher::new(cap)
+        }
+    }
+
+    /// What `v` adds to the weight of its parts.
+    fn own(&self, v: &Val) -> u64 {
+        match v {
+            Val::Obj(o) if self.keys => 1 + o.fields().keys().map(|k| text_weight(k)).sum::<u64>(),
+            _ => own_weight(v),
         }
     }
 
@@ -122,7 +181,7 @@ impl Weigher {
                     _ => match self.known.get(&v.id()) {
                         Some((w, _)) => done = Some(*w),
                         None => open.push(Open {
-                            w: own_weight(&v),
+                            w: self.own(&v),
                             parts: parts(&v).into_iter(),
                             v,
                         }),
@@ -182,25 +241,37 @@ fn parts(v: &Val) -> Vec<Val> {
     }
 }
 
-/// The §10.3 state of one resolve.
+/// The §10.3 and §10.4 state of one resolve.
 pub(crate) struct Limits {
     budget: u64,
     armed: bool,
     lookups: u64,
     weight: u64,
     weigher: Weigher,
+    /// D + W.
+    size_limit: u64,
+    /// D + W + V² / 8.
+    build_limit: u64,
+    /// What concatenations and kept stacks built.
+    built: u64,
 }
 
 impl Limits {
-    /// `values` is V: the values of the documents resolved together.
-    pub(crate) fn new(values: u64) -> Limits {
+    /// `values` is V: the values of the documents resolved together; `written`
+    /// is what the caller wrote, for D and the V of §10.4.
+    pub(crate) fn new(values: u64, written: Written) -> Limits {
         let budget = WEIGHT_PER_VALUE.saturating_mul(values);
+        let size_limit = written.size.saturating_add(SIZE_ALLOWANCE);
+        let appended = written.values.saturating_mul(written.values) / 8;
         Limits {
             budget,
             armed: false,
             lookups: 0,
             weight: 0,
             weigher: Weigher::new(budget.saturating_add(1)),
+            size_limit,
+            build_limit: size_limit.saturating_add(appended),
+            built: 0,
         }
     }
 
@@ -235,12 +306,40 @@ impl Limits {
 
     /// `pieces` (at least one) of the concatenation `c` are about to be joined.
     pub(crate) fn joined(&mut self, pieces: &[Val], c: &Concat) -> Result<(), Error> {
-        if self.armed && !self.fits(join_weight(pieces)) {
+        let w = join_weight(pieces);
+        if self.armed && !self.fits(w) {
             let key = path_key(&c.fpath);
             let detail = format!("{} (at the concatenation in {key})", self.too_heavy());
             return Err(limit(detail, key, (c.line, c.col)));
         }
-        Ok(())
+        if pieces.len() < 2 {
+            return Ok(());
+        }
+        self.build(w, &c.fpath, (c.line, c.col))
+    }
+
+    /// The concatenation `c` is about to be kept with `pieces` (§8.2).
+    pub(crate) fn kept(&mut self, pieces: &[Val], c: &Concat) -> Result<(), Error> {
+        self.build(1 + join_weight(pieces), &c.fpath, (c.line, c.col))
+    }
+
+    /// The walk of the field at `path` returns a merge stack it keeps (§8.2).
+    pub(crate) fn kept_stack(&mut self, entries: usize, path: &Path) -> Result<(), Error> {
+        self.build(1 + entries as u64, path, (0, 0))
+    }
+
+    /// The resolve is done, and `result` not written out yet.
+    pub(crate) fn finished(&self, result: &Rc<Obj>) -> Result<(), Error> {
+        let limit = self.size_limit;
+        let size = Weigher::of_size(limit.saturating_add(1)).weigh(&Val::Obj(result.clone()));
+        if size <= limit {
+            return Ok(());
+        }
+        Err(Error::TooLarge {
+            detail: format!("more than {limit} weight units"),
+            key: String::new(),
+            at: (0, 0),
+        })
     }
 
     /// The unrestricted lookup of `s` finished with the value `v`.
@@ -255,6 +354,22 @@ impl Limits {
     }
 
     // ---- counting
+
+    fn build(&mut self, w: u64, path: &Path, at: (usize, usize)) -> Result<(), Error> {
+        self.built = self.built.saturating_add(w);
+        if self.built <= self.build_limit {
+            return Ok(());
+        }
+        let key = path_key(path);
+        Err(Error::TooLarge {
+            detail: format!(
+                "more than {} weight units built (at {key})",
+                self.build_limit
+            ),
+            key,
+            at,
+        })
+    }
 
     fn fits(&mut self, w: u64) -> bool {
         self.weight = self.weight.saturating_add(w);
@@ -293,10 +408,11 @@ mod tests {
         let tokens = crate::lexer::tokenize(src).unwrap();
         let ast = crate::parser::parse_tokens(&tokens).unwrap();
         let tree = build(ast, &InternalResolveOptions::new(HashMap::new())).unwrap();
-        let values = document_values(&tree);
+        let written = Written::count(&tree);
+        let values = written.values;
         let r = resolve::Resolver::new(
             convert::load(&tree),
-            values,
+            Limits::new(values, written),
             resolve::Options {
                 env: HashMap::new(),
                 use_env: false,

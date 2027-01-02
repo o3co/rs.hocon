@@ -31,8 +31,10 @@ impl std::error::Error for ParseError {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResolveErrorKind {
     /// Optional substitutions that form a cycle made the resolve do more work,
-    /// or build a larger value, than its limits allow. The document is
-    /// rejected rather than resolved in part.
+    /// or build a larger value, than its limits allow; or substitutions, with
+    /// or without a cycle, add more than 5,000,000 units to the document's own
+    /// size (each value is one unit, and a string or a key adds one per 16
+    /// bytes). The document is rejected rather than resolved in part.
     ResolutionLimit,
     /// Any other resolve error.
     Other,
