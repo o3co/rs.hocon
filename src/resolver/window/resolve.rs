@@ -117,16 +117,15 @@ pub(crate) struct Resolver {
     opts: Options,
     exec: Exec,
     st: RefCell<State>,
-    /// §10.3, told where the resolve is.
+    /// §10.3 and §10.4, told where the resolve is.
     pub(super) limits: RefCell<Limits>,
 }
 
 impl Resolver {
-    /// `values` is §10.3's V: the values of the document.
-    pub(crate) fn new(root: Rc<Obj>, values: u64, opts: Options) -> Rc<Resolver> {
+    pub(crate) fn new(root: Rc<Obj>, limits: Limits, opts: Options) -> Rc<Resolver> {
         Rc::new(Resolver {
             root,
-            limits: RefCell::new(Limits::new(values)),
+            limits: RefCell::new(limits),
             opts,
             exec: Exec::default(),
             st: RefCell::new(State::default()),
@@ -138,7 +137,10 @@ impl Resolver {
         let root = self.root.clone();
         let fut = self.resolve_obj(root, View::root(), None);
         match self.exec.run(fut) {
-            Ok(o) => Ok(o),
+            Ok(o) => {
+                self.limits.borrow().finished(&o)?;
+                Ok(o)
+            }
             Err(Sig::Error(e)) => Err(e),
             Err(Sig::ReEntry(e)) => {
                 // Every frame catches or passes a re-entry; none is left
@@ -342,8 +344,15 @@ impl Resolver {
         let result = if merged.len() == 1 {
             merged.pop().expect("one entry")
         } else if restrict.is_some() {
+            if kept {
+                // else only not resolved yet
+                let mut limits = self.limits.borrow_mut();
+                limits.kept_stack(merged.len(), &slot.path)?;
+            }
             Val::Partial(Rc::new(Partial::new(Rc::new(merged))))
         } else {
+            let mut limits = self.limits.borrow_mut();
+            limits.kept_stack(merged.len(), &slot.path)?;
             // Unrestricted, entries stay apart only when one is unresolved
             // (allow_unresolved): the stack stays unresolved, with every
             // entry it kept.
@@ -586,7 +595,8 @@ impl Resolver {
             None // every piece omitted
         } else if kept {
             // Kept, not joined; the joins Lightbend still makes are checked,
-            // left to right.
+            // left to right, and counted before that.
+            self.limits.borrow_mut().kept(&pieces, &c)?;
             self.check_kept_joins(&pieces, &c)?;
             Some(Unresolved::concat(&c, pieces))
         } else {

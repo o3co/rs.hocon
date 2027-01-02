@@ -14,10 +14,10 @@
 //!
 //! rs.hocon raises an undefined substitution, a cycle and a concatenation of
 //! mismatched kinds (Lightbend's WrongType) all as a `ResolveError`, told
-//! apart by the start of the message; a resolution limit (§10.3) by the error's
-//! kind, which must come with the message §10.3 pins,
-//! [`RESOLUTION_LIMIT_MESSAGE`], and that message with no other kind. An error
-//! that matches no category is `None`, which equals no expected category.
+//! apart by the start of the message; a resolution limit (§10.3, §10.4) by the
+//! error's kind, which must come with one of [`RESOLUTION_LIMIT_MESSAGES`], and
+//! such a message with no other kind. An error that matches no category is
+//! `None`, which equals no expected category.
 //!
 //! Include with `#[path = "common/category.rs"] mod category;`.
 
@@ -26,9 +26,11 @@
 use hocon::{ConfigError, HoconError, ResolveErrorKind};
 
 /// What a resolution-limit error's message contains (resolution-model
-/// §10.3: "The message must contain `resolution limit exceeded after a cycle
-/// break`").
-pub const RESOLUTION_LIMIT_MESSAGE: &str = "resolution limit exceeded after a cycle break";
+/// §10.3 and §10.4, which pin one each).
+pub const RESOLUTION_LIMIT_MESSAGES: [&str; 2] = [
+    "resolution limit exceeded after a cycle break",
+    "resolved value too large",
+];
 
 /// An error category of the fixtures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,7 +86,7 @@ pub fn of_hocon_error(e: &HoconError) -> Option<Category> {
         HoconError::Resolve(r) => {
             let m = r.message.as_str();
             let limit = r.kind == ResolveErrorKind::ResolutionLimit;
-            if limit != m.contains(RESOLUTION_LIMIT_MESSAGE) {
+            if limit != RESOLUTION_LIMIT_MESSAGES.iter().any(|l| m.contains(l)) {
                 return None;
             }
             if limit {

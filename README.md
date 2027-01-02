@@ -455,7 +455,7 @@ postcard) cannot use the helpers.
 |------|------|
 | `HoconError` | Returned by the parse functions, `from_str` / `from_file` and `Config::resolve`; wraps one of the errors below (`Parse`, `Resolve`, `Io`, `NotResolved`, `Config`) |
 | `ParseError` | Syntax errors during lexing/parsing (includes line and column) |
-| `ResolveError` | Substitution failures, cyclic references, missing required variables; `kind` is `ResolveErrorKind::ResolutionLimit` when optional substitutions in a cycle need more work than the limits allow |
+| `ResolveError` | Substitution failures, cyclic references, missing required variables; `kind` is `ResolveErrorKind::ResolutionLimit` when optional substitutions in a cycle need more work than the limits allow, or substitutions build too large a value |
 | `NotResolvedError` | `resolve_with` called on a source config that still has unresolved substitutions |
 | `ConfigError` | Missing keys or type mismatches during value access |
 | `ConfigError` (use `.is_not_resolved()` to detect "value not yet resolved") | Getter called on a path containing an unresolved substitution placeholder (v1.4.0) |
@@ -770,6 +770,7 @@ When parsing untrusted HOCON input, be aware of:
 
 - **Path traversal in includes:** `include "../../../etc/passwd"` will resolve relative to `base_dir`. Validate include paths if parsing untrusted input.
 - **Input size:** The parser has no built-in input size limit. For untrusted input, validate size before calling `parse()`.
+- **Values that substitutions build:** references that copy a value many times (`b = [${a}, ${a}]`, `c = [${b}, ${b}]`, …) can make a small document huge. Substitutions may add at most 5,000,000 units to what the document itself holds: each value is one unit, and a string or a key adds one unit per 16 bytes. Past that, resolving fails with a `ResolveError` whose `kind` is `ResolveErrorKind::ResolutionLimit`. What the document and its includes write out themselves is not limited.
 - **Document nesting depth:** limited to 128 levels of objects and arrays,
   enforced by `parse`, by `from_map` and by the `json5` and `yaml` adapters. In
   a parsed document each segment of a dotted key after the first is a level too,

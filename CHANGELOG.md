@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING: a config whose substitutions build a very large value is now an
+  error** ([xx.hocon#156](https://github.com/o3co/xx.hocon/issues/156)).
+  References that copy a value many times (`b = [${a}, ${a}]`, `c = [${b},
+  ${b}]`, …) could turn a few lines into gigabytes. Substitutions may now add
+  at most 5,000,000 units to what the document itself holds: each value is one
+  unit, and a string or a key adds one unit per 16 bytes. Past that, resolving
+  fails with a `ResolveError` ("resolved value too large") whose `kind` is
+  `ResolveErrorKind::ResolutionLimit`. An ordinary config stays far below the
+  limit, and what the document and its includes write out themselves does not
+  count. If a config is affected, write the repeated value out, or load its
+  parts as separate configs.
+
 ### Fixed
 
 - **BREAKING: the limit of 128 nesting levels holds for a document and its

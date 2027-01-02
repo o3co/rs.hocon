@@ -13,7 +13,8 @@
 //! - [`resolve`]: walking stacks, lookup, cycles (§3, §6, §7.2, §8.2).
 //! - [`replace`]: the substitutions of a document replaced by a source's
 //!   values (§8.4, `resolve_with`); [`env`]: the environment lookup (§7.2).
-//! - [`limits`]: the limits after a cycle break (§10.3).
+//! - [`limits`]: the limits after a cycle break (§10.3) and on the size of a
+//!   value (§10.4).
 //! - [`task`]: the resolver's recursion on the heap, so a chain of
 //!   look-backs nests on no thread's stack.
 //! - [`convert`]: translation to and from the public value types;
@@ -64,17 +65,32 @@ pub(crate) fn resolve(
     tree: &Tree,
     opts: &InternalResolveOptions,
 ) -> Result<(IndexMap<String, HoconValue>, Marks), HoconError> {
-    let root = resolve_model(tree, opts).map_err(error::Error::into_hocon)?;
+    let written = limits::Written::count(tree);
+    let root = resolve_model(tree, written, opts).map_err(error::Error::into_hocon)?;
+    Ok(convert::to_hocon_fields(&root))
+}
+
+/// [`resolve`] for `resolve_with`: `tree` is what [`replace`] made of
+/// `receiver` and `source`, and those two are what the caller wrote (§10.4).
+pub(crate) fn resolve_replaced(
+    tree: &Tree,
+    receiver: &Tree,
+    source: &Tree,
+    opts: &InternalResolveOptions,
+) -> Result<(IndexMap<String, HoconValue>, Marks), HoconError> {
+    let written = limits::Written::count(receiver).and(limits::Written::count(source));
+    let root = resolve_model(tree, written, opts).map_err(error::Error::into_hocon)?;
     Ok(convert::to_hocon_fields(&root))
 }
 
 fn resolve_model(
     tree: &Tree,
+    written: limits::Written,
     opts: &InternalResolveOptions,
 ) -> Result<std::rc::Rc<objects::Obj>, error::Error> {
     let r = resolve::Resolver::new(
         convert::load(tree),
-        limits::document_values(tree),
+        limits::Limits::new(limits::Written::count(tree).values, written),
         resolve::Options {
             env: opts.env.clone(),
             use_env: opts.use_system_environment,
@@ -120,7 +136,8 @@ pub(crate) fn kept_for_test(
     tree: &Tree,
     opts: &InternalResolveOptions,
 ) -> Result<(String, i64), HoconError> {
-    let root = resolve_model(tree, opts).map_err(error::Error::into_hocon)?;
+    let written = limits::Written::count(tree);
+    let root = resolve_model(tree, written, opts).map_err(error::Error::into_hocon)?;
     let v = values::Val::Obj(root);
     let weight = limits::Weigher::new(i64::MAX as u64).weigh(&v);
     Ok((convert::kept_form_json(&v), weight as i64))
