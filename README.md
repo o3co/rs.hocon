@@ -771,8 +771,10 @@ When parsing untrusted HOCON input, be aware of:
 - **Path traversal in includes:** `include "../../../etc/passwd"` will resolve relative to `base_dir`. Validate include paths if parsing untrusted input.
 - **Input size:** The parser has no built-in input size limit. For untrusted input, validate size before calling `parse()`.
 - **Document nesting depth:** limited to 128 levels of objects and arrays,
-  enforced by `parse` and by `from_map`. In a parsed document each segment of a
-  dotted key after the first is a level too, and so is the array that `+=` makes. Unlike the sibling implementations,
+  enforced by `parse`, by `from_map` and by the `json5` and `yaml` adapters. In
+  a parsed document each segment of a dotted key after the first is a level too,
+  and so is the array that `+=` makes. An included file counts on from the place
+  it is included at, so the limit holds for the files together. Unlike the sibling implementations,
   which catch their runtime's own recursion error, exhausting the stack in Rust
   is `SIGABRT` — it takes the caller's process with it and no `catch_unwind`
   contains it, so the limit has to come before the overflow rather than after.
