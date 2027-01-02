@@ -206,6 +206,32 @@ fn a_sub_config_taken_out_before_resolving_can_still_be_resolved() {
 }
 
 #[test]
+fn a_sub_config_says_whether_it_is_resolved() {
+    let opts = || hocon::ResolveOptions::defaults().with_use_system_environment(false);
+    let cfg = deferred("s { a = ${missing}, l = [{ b = ${missing} }] }\nt { a = 1 }\nu = ${t}");
+    let s = cfg.get_config("s").unwrap();
+    assert!(!s.is_resolved());
+    // A resolve does its work: it used to return Ok without looking.
+    let err = s.resolve(opts()).unwrap_err().to_string();
+    assert!(err.contains("missing"), "{err}");
+    let found = s.resolve_with(&hocon::parse("missing = 2").unwrap(), opts());
+    assert_eq!(
+        hocon::_render_json_for_test(&found.unwrap()),
+        r#"{"a":2,"l":[{"b":2}]}"#
+    );
+    // E12 decision 10: a source must be resolved.
+    assert!(matches!(
+        deferred("x = ${a}").resolve_with(&s, opts()),
+        Err(hocon::HoconError::NotResolved(_))
+    ));
+
+    // An unresolved sibling does not matter.
+    let t = cfg.get_config("t").unwrap();
+    assert!(t.is_resolved());
+    assert!(deferred("x = ${a}").resolve_with(&t, opts()).is_ok());
+}
+
+#[test]
 fn a_sub_config_cannot_nest_a_key_past_the_depth_limit() {
     // Under `p` these refer to the root's `a`; taken out, to their own key.
     let sub = |n: usize| {

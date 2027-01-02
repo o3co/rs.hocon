@@ -425,12 +425,17 @@ impl Config {
 
     /// Return the sub-object at `path` as a new [`Config`].
     ///
+    /// An object that still holds substitutions gives a config that is not
+    /// resolved ([`is_resolved`](Self::is_resolved)). Resolving it looks them up
+    /// from its own root, not from this config's.
+    ///
     /// Returns [`ConfigError`] if the path is missing or the value is not an object.
     pub fn get_config(&self, path: &str) -> Result<Config, ConfigError> {
         match self.getter_node(path, "Object", false)?.as_deref() {
             None => Err(missing(path)),
             Some(HoconValue::Placeholder(_)) => Err(not_resolved(path)),
             Some(HoconValue::Object(map)) => Ok(Config {
+                resolved: !crate::resolver::contains_placeholders_in_hocon_map(map),
                 marks: self.marks_at(path),
                 ..Config::new(map.clone())
             }),
